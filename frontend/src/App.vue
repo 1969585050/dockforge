@@ -26,6 +26,8 @@ import StackWorkspace from "./components/StackWorkspace.vue";
 import DockerViewTabs from "./components/DockerViewTabs.vue";
 import ImageLibrary from "./components/ImageLibrary.vue";
 import NetworkTopology from "./components/NetworkTopology.vue";
+import { networkRemovalProblem, type NetworkDrop } from "./utils/networkTopology";
+import CreateNetworkDialog from "./components/CreateNetworkDialog.vue";
 import { dockerViews, type DockerView } from "./types/dockforge";
 import CommitPanel from "./components/CommitPanel.vue";
 import GitToolbar from "./components/GitToolbar.vue";
@@ -54,6 +56,7 @@ import type {
   DockerOverview,
   DockerfileBuildRequest,
   EntryLocation,
+  NetworkInfo,
   ProjectKind,
   ServiceSelection,
   ServiceTab,
@@ -202,6 +205,9 @@ const previewPath = shallowRef("");
 const viewTabs = ref<DockerView[]>([]);
 const activeView = shallowRef<DockerView | null>(null);
 const networkTopology = useTemplateRef<InstanceType<typeof NetworkTopology>>("networkTopology");
+const NetworkConnectionDialog = defineAsyncComponent(() => import("./components/NetworkConnectionDialog.vue"));
+const networkDrop = shallowRef<NetworkDrop>();
+const creatingNetwork = shallowRef(false);
 const showingDiff = computed(() => showCommit.value && !!previewPath.value);
 function viewOverview(view: DockerView) {
   return computed<DockerOverview>(previous =>
@@ -389,6 +395,50 @@ const refresh = refreshQueue(async mode => {
 
 function refreshAll(includeGit = true) {
   return refresh(includeGit ? "all" : "projects");
+}
+
+async function networkCreated(id: string, name: string) {
+  creatingNetwork.value = false;
+  notify({ kind: "success", text: "已创建网络 " + name });
+  await refresh("docker");
+  await networkTopology.value?.revealNetwork(id);
+}
+
+function requestNetworkRemoval(network: NetworkInfo) {
+  const reason = networkRemovalProblem(network, overview.value.containers);
+  if (reason) return notify({ kind: "error", text: reason });
+  const { id, name } = network;
+  confirmDelete.value = {
+    title: "删除网络 · " + name,
+    description: "将删除 Docker 网络 " + name + "（" + network.shortId + "）。保留各项目的 Compose 配置。",
+    action: async () => {
+      await api.removeNetwork(id);
+      notify({ kind: "success", text: "已删除网络 " + name });
+      if (serviceSelected.value?.kind === "network" && serviceSelected.value.id === id) {
+        serviceSelected.value = null;
+      }
+      await refresh("docker");
+    },
+  };
+}
+
+function networkFailed(text: string) {
+  networkDrop.value = undefined;
+  notify({ kind: "error", text });
+}
+
+async function networkUpdated(message: string, file?: { project: string; file: string }) {
+  networkDrop.value = undefined;
+  notify({ kind: "success", text: message });
+  try {
+    await Promise.all([
+      refresh("docker"),
+      file && reloadProjectFiles({ ...file, newName: null }),
+      file && refreshGit(),
+    ]);
+  } catch (error) {
+    notify({ kind: "error", text: "网络连接已更新，刷新项目失败。" + String(error) });
+  }
 }
 
 async function refreshSelectedStack() {
@@ -1140,22 +1190,10 @@ async function handleContextMenuSelect(itemId: string) {
   }
 
   if (target.kind === "network") {
-    const { id, name } = target.network;
     if (itemId === "network:copy_name") {
-      await copyText(name, "网络名");
+      await copyText(target.network.name, "网络名");
     } else if (itemId === "network:remove") {
-      confirmDelete.value = {
-        title: `删除网络 · ${name}`,
-        description: `将删除 Docker 网络 ${name}。`,
-        action: async () => {
-          await api.removeNetwork(id);
-          notify({ kind: "success", text: `已删除网络 ${name}` });
-          if (serviceSelected.value?.kind === "network" && serviceSelected.value.id === id) {
-            serviceSelected.value = null;
-          }
-          await refresh("docker");
-        },
-      };
+      requestNetworkRemoval(target.network);
     }
   }
 }
@@ -1496,6 +1534,8 @@ onBeforeUnmount(() => {
         </section>
         <NetworkTopology v-if="viewTabs.includes('networks')" v-show="!showingDiff && activeView === 'networks'"
           ref="networkTopology" :overview="networkOverview" :refreshing="activeView === 'networks' && refreshing"
+          :busy="containerBusy || taskRunning || gitBusy || !!networkDrop" @connection="networkDrop = $event" @notify="notify"
+          @create="creatingNetwork = true" @remove="requestNetworkRemoval"
           @refresh="refresh('docker')" @inspect="inspectResource" />
         <ImageLibrary v-if="viewTabs.includes('images')" v-show="!showingDiff && activeView === 'images'"
           :overview="imageOverview" :refreshing="activeView === 'images' && refreshing" @refresh="refresh('docker')" @inspect="inspectResource" @notify="notify" />
@@ -1600,6 +1640,12 @@ onBeforeUnmount(() => {
       @notify="notify"
     />
 
+    <CreateNetworkDialog v-if="creatingNetwork" :networks="overview.networks" :connected="overview.connected"
+      @close="creatingNetwork = false" @created="networkCreated" />
+    <NetworkConnectionDialog v-if="networkDrop" :target="networkDrop" :overview="overview" :stacks="stacks"
+      :dirty-file="stackWorkspaceRef?.isDirty ? selectedStackName + '/' + stackWorkspaceRef.activeFile : undefined"
+      :blocked="taskRunning || gitBusy" v-model:busy="containerBusy" @close="networkDrop = undefined"
+      @refresh="refresh('docker')" @updated="networkUpdated" @failed="networkFailed" />
     <NewEntryDialog v-if="newEntry" :location="newEntry" @close="newEntry = undefined" @created="handleEntryCreated" />
     <UpdateDialog v-if="updates.visible" :current="updates.current" :offer="updates.offer" :phase="updates.phase"
       :busy="updates.busy" :progress="updates.progress" :error="updates.error"

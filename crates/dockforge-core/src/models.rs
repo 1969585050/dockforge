@@ -163,6 +163,8 @@ pub struct ContainerNetwork {
 pub struct ContainerInfo {
     pub id: String,
     #[serde(default)]
+    pub network_mode: Option<String>,
+    #[serde(default)]
     pub image_id: String,
     #[serde(default)]
     pub networks: Vec<ContainerNetwork>,
@@ -219,6 +221,39 @@ pub struct NetworkInfo {
     #[serde(default)]
     pub gateways: Vec<String>,
     pub compose_project: Option<String>,
+    #[serde(default)]
+    pub compose_network: Option<String>,
+    #[serde(default)]
+    pub connectable: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateNetworkRequest {
+    pub name: String,
+    pub subnet: Option<String>,
+    pub gateway: Option<String>,
+    pub internal: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkConnectionRequest {
+    pub disconnect: bool,
+    pub container_id: String,
+    pub network_id: String,
+    pub network_name: String,
+    pub compose: Option<ComposeNetworkEdit>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComposeNetworkEdit {
+    pub stack: String,
+    pub service: String,
+    pub file: String,
+    pub original: String,
+    pub content: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

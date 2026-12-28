@@ -15,6 +15,8 @@ use dockforge_core::{
 };
 use futures_util::{stream, StreamExt};
 
+mod connection;
+
 #[derive(Clone)]
 pub struct DockerEngine {
     client: Docker,
@@ -156,6 +158,7 @@ impl DockerEngine {
 
                 ContainerInfo {
                     id,
+                    network_mode: c.host_config.and_then(|cfg| cfg.network_mode),
                     image_id: c.image_id.unwrap_or_default(),
                     networks,
                     short_id,
@@ -433,6 +436,7 @@ impl DockerEngine {
         let mut list: Vec<NetworkInfo> = rows
             .into_iter()
             .map(|n| {
+                let connectable = connection::connectable(&n);
                 let id = n.id.unwrap_or_default();
                 let short_id = short_id(&id);
                 let labels = n.labels.unwrap_or_default();
@@ -447,6 +451,8 @@ impl DockerEngine {
                     subnets: ipam.iter().filter_map(|cfg| cfg.subnet.clone()).collect(),
                     gateways: ipam.into_iter().filter_map(|cfg| cfg.gateway).collect(),
                     compose_project: labels.get("com.docker.compose.project").cloned(),
+                    compose_network: labels.get("com.docker.compose.network").cloned(),
+                    connectable,
                 }
             })
             .collect();
@@ -456,8 +462,36 @@ impl DockerEngine {
     }
 
     pub async fn remove_network(&self, id: &str) -> Result<()> {
+        if id.is_empty()
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        {
+            return Err(DockForgeError::InvalidInput("网络 ID 无效".into()));
+        }
+        let network = self
+            .client
+            .inspect_network::<String>(id, None)
+            .await
+            .map_err(|e| DockForgeError::Docker(format!("无法检查要删除的网络：{e}")))?;
+        if matches!(network.name.as_deref(), Some("bridge" | "host" | "none"))
+            || network.ingress == Some(true)
+        {
+            return Err(DockForgeError::InvalidInput(
+                "不能删除 Docker 内置网络".into(),
+            ));
+        }
+        if network.containers.is_some_and(|c| !c.is_empty()) {
+            return Err(DockForgeError::InvalidInput(
+                "网络仍有容器使用，请先断开连接".into(),
+            ));
+        }
+        let actual_id = network
+            .id
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| DockForgeError::InvalidInput("未找到网络 ID".into()))?;
         self.client
-            .remove_network(id)
+            .remove_network(&actual_id)
             .await
             .map_err(|e| DockForgeError::Docker(format!("删除网络失败: {e}")))?;
         Ok(())
@@ -544,7 +578,22 @@ mod tests {
                 .unwrap()
                 .unwrap();
         let mut bytes = Vec::new();
-        while !bytes.ends_with(b"\r\n\r\n") {
+        let end = loop {
+            if let Some(index) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                break index + 4;
+            }
+            assert!(socket.read_buf(&mut bytes).await.unwrap() > 0);
+        };
+        let size = String::from_utf8_lossy(&bytes[..end])
+            .lines()
+            .find_map(|line| {
+                let (header, value) = line.split_once(':')?;
+                header
+                    .eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().unwrap())
+            })
+            .unwrap_or(0);
+        while bytes.len() < end + size {
             assert!(socket.read_buf(&mut bytes).await.unwrap() > 0);
         }
         (String::from_utf8(bytes).unwrap(), socket)
@@ -553,6 +602,241 @@ mod tests {
     async fn respond(mut socket: TcpStream, status: u16, body: &str) {
         let response = format!("HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
         socket.write_all(response.as_bytes()).await.unwrap();
+    }
+
+    #[derive(PartialEq, Eq, Clone, Copy)]
+    enum Scenario {
+        Success,
+        AlreadyJoined,
+        Rejected,
+        Conflict,
+        Stale,
+        ChangedId,
+        Missing,
+    }
+
+    async fn check_connection(disconnect: bool, scenario: Scenario) {
+        use dockforge_core::{
+            ComposeNetworkEdit, NetworkConnectionRequest, TemplateLibraryManager,
+        };
+        use std::fs;
+        use Scenario::*;
+        let (engine, listener) = local_fixture().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("demo");
+        fs::create_dir(&project).unwrap();
+        let path = project.join("compose.yaml");
+        let before = "services:\n  app:\n    image: test\n";
+        let after = "services:\n  app:\n    image: test\n    networks: [default, shared]\nnetworks:\n  shared: {external: true}\n";
+        let (original, content) = if disconnect {
+            (after, before)
+        } else {
+            (before, after)
+        };
+        let on_disk = if scenario == Stale {
+            "edited"
+        } else {
+            original
+        };
+        fs::write(&path, on_disk).unwrap();
+        let change = NetworkConnectionRequest {
+            disconnect,
+            container_id: "c1".into(),
+            network_id: "n2".into(),
+            network_name: "shared".into(),
+            compose: Some(ComposeNetworkEdit {
+                stack: "demo".into(),
+                service: "app".into(),
+                file: "compose.yaml".into(),
+                original: original.into(),
+                content: content.into(),
+            }),
+        };
+        let server = async {
+            let mut endpoints = serde_json::json!({"demo_default":{"NetworkID":"n1"}});
+            if scenario == AlreadyJoined || (disconnect && scenario != Missing) {
+                endpoints["shared"] = serde_json::json!({
+                    "NetworkID": if scenario == ChangedId {"old"} else {"n2"}, "Aliases":["custom"],
+                    "IPAMConfig":{"IPv4Address":"10.2.0.4"}
+                });
+            }
+            let container = serde_json::json!({"Id":"c1","Config":{"Labels":{
+                "com.docker.compose.project":"demo","com.docker.compose.service":"app"
+            }},"HostConfig":{"NetworkMode":"demo_default"},"NetworkSettings":{"Networks":endpoints}});
+            for _ in 0..2 {
+                let (get, socket) = request(&listener).await;
+                if get.contains("/containers/c1/json") {
+                    respond(socket, 200, &container.to_string()).await;
+                } else {
+                    assert!(get.contains("/networks/n2"));
+                    respond(
+                        socket,
+                        200,
+                        r#"{"Id":"n2","Name":"shared","Driver":"bridge","Scope":"local"}"#,
+                    )
+                    .await;
+                }
+            }
+            if matches!(scenario, AlreadyJoined | Stale | ChangedId | Missing) {
+                return;
+            }
+            for rollback in [false, true] {
+                let (post, socket) = request(&listener).await;
+                let body: serde_json::Value =
+                    serde_json::from_str(post.split_once("\r\n\r\n").unwrap().1).unwrap();
+                assert_eq!(body["Container"], "c1");
+                if disconnect != rollback {
+                    assert!(post.contains("/networks/n2/disconnect"));
+                    assert_eq!(body["Force"], false);
+                } else {
+                    assert!(post.contains("/networks/n2/connect"));
+                    assert_eq!(
+                        body["EndpointConfig"]["Aliases"][0],
+                        if rollback { "custom" } else { "app" }
+                    );
+                    if rollback {
+                        assert_eq!(
+                            body["EndpointConfig"]["IPAMConfig"]["IPv4Address"],
+                            "10.2.0.4"
+                        );
+                    }
+                }
+                if !rollback {
+                    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+                    if scenario == Conflict {
+                        fs::write(&path, "edited").unwrap();
+                    }
+                }
+                if scenario == Rejected {
+                    respond(socket, 500, r#"{"message":"rejected"}"#).await;
+                } else {
+                    respond(socket, 200, "").await;
+                }
+                if scenario != Conflict {
+                    break;
+                }
+            }
+        };
+        let (result, ()) = tokio::join!(
+            engine.update_network_connection(TemplateLibraryManager::new(tmp.path()), change),
+            server
+        );
+        let expected = match scenario {
+            Success | AlreadyJoined => {
+                assert_eq!(result.unwrap(), scenario == Success);
+                content
+            }
+            Conflict => {
+                let reason = result.unwrap_err().to_string();
+                assert!(
+                    reason.contains(if disconnect {
+                        "重新连接"
+                    } else {
+                        "已撤销"
+                    }),
+                    "{reason}"
+                );
+                "edited"
+            }
+            _ => {
+                assert!(result.is_err());
+                on_disk
+            }
+        };
+        assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+        assert_eq!(fs::read_dir(project).unwrap().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn creates_bridge_with_optional_ipam_and_only_deletes_unused_networks() {
+        let (engine, listener) = local_fixture().await;
+        let create =
+            |subnet: Option<&str>, gateway: Option<&str>| dockforge_core::CreateNetworkRequest {
+                name: "test-net".into(),
+                subnet: subnet.map(String::from),
+                gateway: gateway.map(String::from),
+                internal: true,
+            };
+        for invalid in [
+            create(None, Some("10.0.0.1")),
+            create(Some("10.0.0.1/16"), None),
+            create(Some("10.0.0.0/24"), Some("10.1.0.1")),
+            create(Some("10.0.0.0/33"), None),
+        ] {
+            assert!(matches!(
+                engine.create_network(invalid).await,
+                Err(DockForgeError::InvalidInput(_))
+            ));
+        }
+        let server = async {
+            for auto in [true, false] {
+                let (post, socket) = request(&listener).await;
+                assert!(post.contains("/networks/create"));
+                let body: serde_json::Value =
+                    serde_json::from_str(post.split_once("\r\n\r\n").unwrap().1).unwrap();
+                assert_eq!(body["Name"], "test-net");
+                assert_eq!(body["Driver"], "bridge");
+                assert_eq!(body["Internal"], true);
+                if auto {
+                    assert!(body["IPAM"]["Config"].is_null());
+                } else {
+                    assert_eq!(body["IPAM"]["Config"][0]["Subnet"], "10.0.0.0/24");
+                    assert_eq!(body["IPAM"]["Config"][0]["Gateway"], "10.0.0.1");
+                }
+                respond(socket, 201, r#"{"Id":"new","Warning":""}"#).await;
+            }
+            for body in [
+                r#"{"Id":"base","Name":"bridge"}"#,
+                r#"{"Id":"taken","Name":"team","Containers":{"demo":{}}}"#,
+                r#"{"Id":"new","Name":"test-net","Containers":{}}"#,
+            ] {
+                let (get, socket) = request(&listener).await;
+                assert!(get.starts_with("GET "));
+                respond(socket, 200, body).await;
+            }
+            let (delete, socket) = request(&listener).await;
+            assert!(delete.starts_with("DELETE ") && delete.contains("/networks/new"));
+            respond(socket, 204, "").await;
+        };
+        let client = async {
+            assert_eq!(
+                engine.create_network(create(None, None)).await.unwrap(),
+                "new"
+            );
+            assert_eq!(
+                engine
+                    .create_network(create(Some("10.0.0.0/24"), Some("10.0.0.1")))
+                    .await
+                    .unwrap(),
+                "new"
+            );
+            for id in ["base", "taken"] {
+                assert!(matches!(
+                    engine.remove_network(id).await,
+                    Err(DockForgeError::InvalidInput(_))
+                ));
+            }
+            engine.remove_network("new").await.unwrap();
+        };
+        tokio::join!(client, server);
+    }
+
+    #[tokio::test]
+    async fn network_changes_sync_only_after_docker_succeeds() {
+        for disconnect in [false, true] {
+            check_connection(disconnect, Scenario::Success).await;
+            check_connection(disconnect, Scenario::Rejected).await;
+            check_connection(disconnect, Scenario::Stale).await;
+        }
+        check_connection(false, Scenario::AlreadyJoined).await;
+        check_connection(true, Scenario::Missing).await;
+        check_connection(true, Scenario::ChangedId).await;
+    }
+
+    #[tokio::test]
+    async fn network_changes_roll_back_on_concurrent_file_edit() {
+        check_connection(false, Scenario::Conflict).await;
+        check_connection(true, Scenario::Conflict).await;
     }
 
     #[tokio::test]

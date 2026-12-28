@@ -102,6 +102,7 @@ export interface PortMapping {
 
 export interface ContainerInfo {
   id: string;
+  networkMode?: string;
   shortId: string;
   name: string;
   image: string;
@@ -146,6 +147,23 @@ export interface NetworkInfo {
   subnets?: string[];
   gateways?: string[];
   composeProject?: string;
+  composeNetwork?: string;
+  connectable?: boolean;
+}
+
+export interface CreateNetworkRequest {
+  name: string;
+  subnet?: string;
+  gateway?: string;
+  internal: boolean;
+}
+
+export interface NetworkConnectionRequest {
+  disconnect: boolean;
+  containerId: string;
+  networkId: string;
+  networkName: string;
+  compose?: { stack: string; service: string; file: string; original: string; content: string };
 }
 
 export interface DockerOverview {

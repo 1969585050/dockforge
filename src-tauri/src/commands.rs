@@ -612,6 +612,29 @@ pub async fn remove_volume(name: String, force: Option<bool>) -> Result<(), Stri
 }
 
 #[tauri::command]
+pub async fn update_network_connection(
+    state: State<'_, AppState>,
+    request: dockforge_core::NetworkConnectionRequest,
+) -> Result<bool, String> {
+    static NETWORK_EDIT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = NETWORK_EDIT
+        .try_lock()
+        .map_err(|_| "正在修改网络连接，请稍后重试")?;
+    let engine = DockerEngine::connect_local().map_err(String::from)?;
+    Ok(engine
+        .update_network_connection(state.library().await, request)
+        .await?)
+}
+
+#[tauri::command]
+pub async fn create_network(
+    request: dockforge_core::CreateNetworkRequest,
+) -> Result<String, String> {
+    let engine = DockerEngine::connect_local().map_err(String::from)?;
+    Ok(engine.create_network(request).await?)
+}
+
+#[tauri::command]
 pub async fn remove_network(id: String) -> Result<(), String> {
     let engine = DockerEngine::connect_local().map_err(|e| e.to_string())?;
     engine.remove_network(&id).await.map_err(|e| e.to_string())

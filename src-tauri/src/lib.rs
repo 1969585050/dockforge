@@ -139,6 +139,8 @@ pub fn run() {
             commands::export_images,
             commands::remove_image,
             commands::remove_volume,
+            commands::update_network_connection,
+            commands::create_network,
             commands::remove_network,
             commands::prune_docker,
             commands::git_overview,

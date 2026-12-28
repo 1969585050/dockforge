@@ -1,5 +1,43 @@
 import type { ContainerInfo, DockerOverview, NetworkInfo } from "../types/dockforge";
 
+export interface NetworkDrop {
+  containerId: string;
+  networkId?: string;
+  peerId?: string;
+  disconnect?: boolean;
+}
+
+export function attached(container: ContainerInfo, network: NetworkInfo) {
+  return container.networks?.some(endpoint => endpoint.id ? endpoint.id === network.id : endpoint.name === network.name) ?? false;
+}
+
+export function networkRemovalProblem(network: NetworkInfo, containers: ContainerInfo[]) {
+  if (["host", "none", "bridge"].includes(network.name)) return "内置网络无法删除";
+  const used = containers.filter(c => attached(c, network)).length;
+  return used ? "仍有 " + used + " 个容器使用，请先断开连接" : "";
+}
+
+export function connectionProblem(container: ContainerInfo, network?: NetworkInfo, disconnect = false): string {
+  if (["dead", "removing", "restarting"].includes(container.state)) return "容器当前状态不允许修改网络连接";
+  const mode = container.networkMode ?? "";
+  if (mode === "host" || mode === "none" || mode.startsWith("container:")) return "当前容器的网络模式不允许修改连接";
+  if (!network) return "";
+  if (network.connectable === false || ["null", "host"].includes(network.driver) || ["host", "none"].includes(network.name)) {
+    return "此网络不支持手动修改连接";
+  }
+  if (disconnect) return attached(container, network) ? "" : "未找到此网络连接";
+  if (attached(container, network) && !container.composeProject) return "容器已加入此网络";
+  return "";
+}
+
+export function connectionTargets(overview: Pick<DockerOverview, "containers" | "networks">, drop: NetworkDrop) {
+  const source = overview.containers.find(c => c.id === drop.containerId);
+  const peer = overview.containers.find(c => c.id === drop.peerId);
+  if (!source || (drop.peerId && (!peer || peer === source))) return [];
+  return overview.networks.filter(n => (!drop.networkId || drop.networkId === n.id)
+    && (!peer || attached(peer, n)) && !connectionProblem(source, n, drop.disconnect));
+}
+
 type Endpoint = { container: ContainerInfo; network: NetworkInfo; addresses: string[]; byName: boolean };
 const palette = ["#70a7fa", "#5ec7ae", "#c493f6", "#e6ab62", "#62bedb", "#dd82a1"];
 const matches = (q: string, ...parts: (string | undefined)[]) => parts.some(part => part?.toLowerCase().includes(q));

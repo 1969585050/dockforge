@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { h } from "vue";
 import { renderToString } from "vue/server-renderer";
 import NetworkTopology from "../components/NetworkTopology.vue";
-import { topologyGraph } from "../utils/networkTopology";
+import { connectionTargets, networkRemovalProblem, topologyGraph } from "../utils/networkTopology";
 import type { ContainerInfo, NetworkInfo } from "../types/dockforge";
 
 const net = (id: string, name = id): NetworkInfo => ({
@@ -19,6 +19,33 @@ const overview = {
     container("other", "other", "public")],
 };
 describe("网络拓扑", () => {
+  it("删除网络检查全部容器，不受搜索结果和项目范围影响", () => {
+    for (const name of ["bridge", "host", "none"]) expect(networkRemovalProblem(net(name), [])).toContain("内置");
+    expect(networkRemovalProblem(net("public"), overview.containers)).toContain("2 个容器");
+    expect(networkRemovalProblem(net("unused"), overview.containers)).toBe("");
+  });
+
+  it("按容器和网络 ID 选择加入或移除的目标，跨项目可选多个共用网络", () => {
+    const source = container("plain", "", "public");
+    const data = { ...overview, containers: [...overview.containers, source] };
+    expect(connectionTargets(data, { containerId: "db", peerId: "proxy" }).map(n => n.id)).toEqual(["public", "private"]);
+    expect(connectionTargets(data, { containerId: "plain", peerId: "proxy" }).map(n => n.id)).toEqual(["private"]);
+    expect(connectionTargets(data, { containerId: "plain", networkId: "public" })).toEqual([]);
+    expect(connectionTargets(data, { containerId: "plain", disconnect: true }).map(n => n.id)).toEqual(["public"]);
+    expect(connectionTargets(data, { containerId: "plain", peerId: "plain" })).toEqual([]);
+    expect(connectionTargets(data, { containerId: "plain", peerId: "gone" })).toEqual([]);
+  });
+
+  it("排除特殊网络、网络命名空间共享容器和已变化的端点", () => {
+    const source = container("plain", "", "old");
+    const data = { networks: [net("host"), net("none"), { ...net("sys"), connectable: false }, net("new", "old")], containers: [source] };
+    expect(connectionTargets(data, { containerId: "plain", disconnect: true })).toEqual([]);
+    source.networkMode = "container:abcd";
+    expect(connectionTargets(data, { containerId: "plain" })).toEqual([]);
+    source.networkMode = "bridge";
+    expect(connectionTargets(data, { containerId: "plain" }).map(n => n.id)).toEqual(["new"]);
+  });
+
   it("全局范围覆盖跨项目、已停止和没有可用网络的容器，筛选不会凭空创建连线", () => {
     const idle = { ...container("idle", "web"), state: "exited", status: "Exited (0)" };
     const lone = { ...container("single", "other", "gone"), composeProject: undefined };
