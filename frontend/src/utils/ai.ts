@@ -66,7 +66,7 @@ export function previewText(content: string, logs: boolean) {
   const clean = content
     .replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*PRIVATE KEY-----|$)/g, "[已隐藏私钥]")
     .replace(/(\b[a-z][\w+.-]{0,30}:\/\/)[^\s/]+@/gi, "$1***@")
-    .replace(/((?:password|passwd|secret|access[_-]?key|api[_-]?key|token|authorization|cookie)["']?\s*[:=]\s*).*/gi, "$1***")
+    .replace(/((?:password|passwd|secret(?:[_-]?key)?|access[_-]?key(?:[_-]?id)?|private[_-]?key|api[_-]?key|token|authorization|cookie)["']?\s*[:=]\s*).*/gi, "$1***")
     .replace(/\bBearer\s+[a-z\d._~+/-]+=*/gi, "Bearer ***")
     .replace(/\bsk-[a-z0-9_-]{12,}/gi, "***");
   if (clean.length <= 16000) return clean;

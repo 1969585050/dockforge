@@ -183,6 +183,25 @@ export const api = {
   removeNetwork: (id: string) => invoke<void>("remove_network", { id }),
   pruneDocker: (pruneVolumes: boolean) => invoke<PruneReport>("prune_docker", { pruneVolumes }),
 
+  // 单次文本请求不带聊天历史，也不授予模型任何工具权限。
+  askAi: async (target: { baseUrl: string; model: string }, question: string, signal?: AbortSignal) => {
+    signal?.throwIfAborted();
+    const requestId = crypto.randomUUID();
+    const input = { requestId, ...target, mcp: null, messages: [{ role: "user", content: question }] };
+    const output = new Channel<string>();
+    let text = "";
+    output.onmessage = part => { if (!signal?.aborted) text += part; };
+    const stop = () => { void invoke("stop_ai_chat", { requestId }).catch(() => {}); };
+    signal?.addEventListener("abort", stop, { once: true });
+    try {
+      await invoke("ai_chat", { input, output });
+      signal?.throwIfAborted();
+      return text;
+    } finally {
+      signal?.removeEventListener("abort", stop);
+    }
+  },
+
   gitOverview: () => invoke<GitOverview>("git_overview"),
   gitConflictFile: (path: string) => invoke<GitConflictFile>("git_conflict_file", { path }),
   gitIgnorePlan: (path: string, mode: GitIgnoreMode) =>

@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, shallowRef, useTemplateRef, watch } from "vue";
-import { ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Eye, FileX2, GitBranch, Plus, RefreshCw, Undo2 } from "lucide-vue-next";
+import { ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Eye, FileX2, GitBranch, Plus, RefreshCw, Sparkles, Square, Undo2 } from "lucide-vue-next";
+import { useCommitAi } from "../composables/useCommitAi";
 import type { GitAction, GitOverview } from "../types/dockforge";
 import { canCommit, canRollback, commitGroups, commitSelection, retainSelection } from "../utils/git";
 import GitFile from "./GitFile.vue";
 
 const props = defineProps<{
   repo: GitOverview | null;
+  visible: boolean;
+  dirty: boolean;
   busy: boolean;
   error: string;
   run: (action: GitAction) => Promise<boolean>;
@@ -29,6 +32,14 @@ const groups = computed(() => {
 });
 const checked = computed(() => new Set(selected.value));
 const selection = computed(() => commitSelection(props.repo?.changes ?? [], checked.value));
+const {
+  automatic, available, excluded, generating, error: aiError, canRestore, generate, stop, edited, restore,
+} = useCommitAi(props, message, () => selection.value.files, () => !!amend.value);
+const aiHint = computed(() => {
+  if (props.dirty) return "请先保存编辑器中的更改";
+  if (!available.value) return "请勾选可供 AI 分析的非敏感文件";
+  return "将所选文件的变更发送给 AI 助手中设置的模型，跳过敏感文件。发送前请检查凭据。";
+});
 const counts = computed(() => selection.value.counts);
 const protectedPaths = computed(() => selection.value.files.filter(f => f.sensitive).map(f => f.path));
 const confirmed = shallowRef(false);
@@ -40,7 +51,7 @@ const toTrack = computed(() => {
   const active = props.repo?.changes.find(f => f.path === preview.value);
   return active?.status === "?" && canCommit(active) ? [active.path] : [];
 });
-const ready = computed(() => !props.busy && !props.error && !props.repo?.operation && !props.repo?.hasConflicts &&
+const ready = computed(() => !generating.value && !props.busy && !props.error && !props.repo?.operation && !props.repo?.hasConflicts &&
   !!message.value.trim() && (!!selection.value.files.length || !!amend.value) &&
   (!protectedPaths.value.length || confirmed.value));
 
@@ -115,7 +126,7 @@ async function commit(push = false) {
   const text = message.value.trim();
   if (await props.run({ kind: "commit", files, message: text, amend: amend.value?.head })) {
     amend.value = undefined;
-    message.value = text;
+    message.value = automatic.value ? "" : text;
     selected.value = [];
     preview.value = "";
     if (push) emit("push");
@@ -186,6 +197,9 @@ async function commit(push = false) {
             <input type="checkbox" :checked="!!amend" :disabled="busy || !repo.head || repo.lastMessage == null"
               @change="toggleAmend" /> 修正
           </label>
+          <label class="checkbox-row auto-fill" title="仅本次打开面板有效。勾选变更后自动发送给已配置的 AI 模型，保留手写内容。">
+            <input v-model="automatic" type="checkbox" :disabled="busy || repo.hasConflicts" /> AI 自动填写
+          </label>
           <span v-if="counts.added > selection.untracked.length" data-git-status="A">{{ counts.added - selection.untracked.length }} 已添加</span>
           <span v-if="counts.modified" data-git-status="M">{{ counts.modified }} 已修改</span>
           <span v-if="counts.deleted">{{ counts.deleted }} 已删除</span>
@@ -201,13 +215,25 @@ async function commit(push = false) {
           <input type="checkbox" v-model="confirmed" :disabled="busy" />
           确认将 {{ protectedPaths.length }} 个敏感文件的更改写入 Git 历史
         </label>
-        <textarea ref="editor" v-model="message" placeholder="提交信息" aria-label="提交信息"
-          :disabled="busy" rows="3" @keydown.ctrl.enter.prevent.exact="commit()" />
+        <div v-if="excluded" class="ai-note">AI 已跳过 {{ excluded }} 个敏感文件或环境文件</div>
+        <div v-if="aiError" class="ai-error" role="alert">{{ aiError }}</div>
+        <textarea ref="editor" v-model="message" :placeholder="generating ? '正在生成提交信息…' : '提交信息'" aria-label="提交信息"
+          :disabled="busy" rows="3" @input="edited" @keydown.ctrl.enter.prevent.exact="commit()" />
         <div class="buttons">
           <button class="btn-primary btn-sm" :disabled="!ready" title="Ctrl+Enter">{{ amend ? "修正提交" : "提交" }}</button>
           <button type="button" class="btn-sm" :disabled="!ready || !repo.branch" title="Ctrl+Alt+K" @click="commitAndPush">
             {{ amend ? "修正提交并推送…" : "提交并推送…" }}
           </button>
+          <div class="ai-actions">
+            <button v-if="canRestore && !generating" type="button" class="btn-ghost btn-icon" :disabled="busy"
+              title="撤销 AI 填写" aria-label="撤销 AI 填写" @click="restore"><Undo2 :size="14" /></button>
+            <button v-if="generating" type="button" class="btn-sm ai-stop" title="停止生成" @click="stop">
+              <Square :size="11" fill="currentColor" /> 停止
+            </button>
+            <button v-else type="button" class="btn-sm ai-generate" :disabled="!available" :title="aiHint" @click="generate">
+              <Sparkles :size="14" /> {{ canRestore ? "重新生成" : amend ? "AI 补充" : message.trim() ? "AI 重写" : "AI 生成" }}
+            </button>
+          </div>
         </div>
       </form>
     </template>
@@ -232,8 +258,15 @@ async function commit(push = false) {
 form { flex: none; padding: 8px; border-top: 1px solid var(--border); }
 .summary, .buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
 .summary { color: var(--text-muted); font-size: 12px; margin-bottom: 7px; }
-.summary label { margin-right: auto; }
+.summary .checkbox-row { gap: 5px; }
+.auto-fill { margin-right: auto; margin-left: 6px; }
+.auto-fill:has(:checked) { color: #a6c8ff; }
 .buttons button { padding-inline: 7px; }
+.ai-actions { display: flex; align-items: center; gap: 2px; margin-left: auto; }
+.buttons .btn-icon { padding: 0; }
+.ai-generate, .ai-stop { gap: 4px; color: #a6c8ff; background: var(--accent-bg); border-color: #36547a; }
+.ai-note, .ai-error { margin-bottom: 6px; font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
+.ai-error { color: #f4a2a5; }
 .amend-note { margin-bottom: 6px; color: #edab68; font-size: 12px; }
 textarea { width: 100%; resize: none; margin-bottom: 4px; }
 </style>

@@ -1,5 +1,4 @@
 import spec from "./actions.json";
-import { Channel, invoke } from "@tauri-apps/api/core";
 import { api } from "../api/tauri";
 import type {
   DockerfileBuildRequest, DockerfileRunRequest, GitAction, GitAddPolicy, GitChange,
@@ -130,15 +129,7 @@ export const handlers: Record<Action, Handler> = {
     const { libraryDir, autoRefreshSeconds } = await api.getAppConfig();
     return { libraryDir, autoRefreshSeconds };
   },
-  "ai.ask": async (_, p) => {
-    const output = new Channel<string>();
-    let text = "";
-    output.onmessage = part => { text += part; };
-    const input = { requestId: crypto.randomUUID(), ...aiTarget(readAiSettings()), mcp: null,
-      messages: [{ role: "user", content: p("question") }] };
-    await invoke("ai_chat", { input, output });
-    return text;
-  },
+  "ai.ask": (_, p) => api.askAi(aiTarget(readAiSettings()), p<string>("question")),
   "mcp.autoStart": (ui, p) => ui.configureMcp(p("enabled")),
   "mcp.stop": ui => ui.stopMcp(false),
   "mcp.restart": (ui, p) => {

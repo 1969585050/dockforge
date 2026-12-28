@@ -1469,6 +1469,7 @@ onBeforeUnmount(() => {
       <CommitPanel
         ref="commitPanel"
         v-show="showCommit"
+        :visible="showCommit" :dirty="stackWorkspaceRef?.isDirty ?? false"
         v-model:preview="previewPath"
         :repo="repo" :busy="gitBusy" :error="gitError" :run="runGit"
         @refresh="refreshGit"
