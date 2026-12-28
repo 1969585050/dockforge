@@ -3,11 +3,13 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { aiTarget, chatMessages, readAiSettings, type AiSettings, type ApprovalMode, type Attachment, type ToolStep, type Turn } from "../utils/ai";
 import type { McpStatus } from "../utils/mcp";
 import { batchText } from "../utils/aiStream";
+import { replyChoices } from "../utils/promptSuggestions";
+import { readAiHistory, saveAiHistory } from "../utils/aiHistory";
 
 export function useAiChat(connection: () => McpStatus | null, changed: () => void) {
   const settings = shallowRef(readAiSettings());
   const target = computed(() => aiTarget(settings.value));
-  const turns = ref<Turn[]>([]);
+  const turns = ref<Turn[]>(readAiHistory(target.value.baseUrl));
   const approval = shallowRef<ApprovalMode>("ask");
   const prompt = ref("");
   const attachment = shallowRef<Attachment>();
@@ -15,9 +17,15 @@ export function useAiChat(connection: () => McpStatus | null, changed: () => voi
   const busy = computed(() => !!active.value);
   let flushPending: (() => void) | undefined;
 
+  function saveHistory() {
+    flushPending?.();
+    saveAiHistory(target.value.baseUrl, turns.value, busy.value);
+  }
+
   function reset() {
     if (busy.value) return;
     turns.value = [];
+    saveHistory();
     approval.value = "ask";
     prompt.value = "";
     attachment.value = undefined;
@@ -34,6 +42,7 @@ export function useAiChat(connection: () => McpStatus | null, changed: () => voi
     const id = crypto.randomUUID();
     active.value = id;
     turns.value.push({ question: prompt.value.trim(), attachment: attachment.value, answer: "" });
+    saveHistory();
     prompt.value = "";
     attachment.value = undefined;
     const turn = turns.value.at(-1)!;
@@ -62,10 +71,12 @@ export function useAiChat(connection: () => McpStatus | null, changed: () => voi
     } finally {
       batch.flush();
       flushPending = undefined;
+      if (!turn.error && !turn.stopped) Object.assign(turn, replyChoices(turn.answer));
       for (const step of turn.steps ?? []) {
         if (step.phase === "running") step.phase = turn.stopped ? "declined" : "error";
       }
       active.value = "";
+      saveHistory();
     }
   }
 
@@ -91,6 +102,16 @@ export function useAiChat(connection: () => McpStatus | null, changed: () => voi
     void send();
   }
 
-  onBeforeUnmount(() => { if (busy.value) void stop(); });
+  function interrupt() {
+    if (busy.value) {
+      saveHistory();
+      void stop();
+    }
+  }
+  window.addEventListener("pagehide", interrupt);
+  onBeforeUnmount(() => {
+    window.removeEventListener("pagehide", interrupt);
+    interrupt();
+  });
   return { settings, target, turns, prompt, attachment, approval, busy, send, stop, reset, configure, retry };
 }

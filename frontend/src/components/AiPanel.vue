@@ -216,7 +216,8 @@ function finishPreview(add: boolean) {
           </button>
           <button class="btn-ghost btn-icon" aria-label="移除附件" @click="attachment = undefined"><X :size="13" /></button>
         </div>
-        <AiPromptInput ref="input" v-model="prompt" :turns="turns" :project="projectName" :file="fileName" @submit="submit" />
+        <AiPromptInput ref="input" v-model="prompt" :turns="turns" :project="projectName" :file="fileName"
+          :choices="!busy ? turns.at(-1)?.options : undefined" @submit="submit" />
         <div class="controls">
           <button class="btn-ghost btn-icon" aria-label="附加当前文件" :title="fileAvailable ? '附加 ' + fileName : '先打开 YAML 或 Dockerfile'"
             :disabled="!fileAvailable || loading || busy" @click="attach('file')"><FileCode2 :size="15" /></button>

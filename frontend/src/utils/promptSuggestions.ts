@@ -1,5 +1,23 @@
 import { previewText, type Turn } from "./ai";
 
+// 只在回复结束后提取最后一行，选项只能填入输入框，不能触发发送或工具审批。
+export function replyChoices(answer: string) {
+  const text = answer.trimEnd();
+  const index = text.lastIndexOf("\n");
+  const last = text.slice(index + 1).trim();
+  if (index > 0 && /^可选回复[：:]/.test(last) && last.length <= 220) {
+    const options = [...new Set(last.slice(5).split(/[|｜]/).map(item => item.trim()))];
+    if (options.length >= 2 && options.length <= 4 &&
+      options.every(item => item && item.length <= 48 && previewText(item, false) === item)) {
+      return { answer: text.slice(0, index).trimEnd(), options };
+    }
+  }
+  // 兼容没有返回选项行的模型，避免把示例代码中的确认语句当成问题。
+  const tail = text.split(/\n\s*\n/).at(-1)?.slice(-200) ?? "";
+  const confirm = /请(?:你)?确认.{0,90}[?？]|回复.{0,4}确认|是否(?:继续|确认|删除|执行|重启|停止|启动|允许|需要我).{0,70}[?？]/.test(tail);
+  return { answer, options: confirm && !tail.includes("```") ? ["确认", "取消"] : [] };
+}
+
 // 只使用当前对话中用户主动发过的短句。附件、模型回复和工具输出不参与补全。
 export function promptSuggestions(input: string, turns: Turn[], project?: string | null, file?: string) {
   const prefix = input.trimStart();

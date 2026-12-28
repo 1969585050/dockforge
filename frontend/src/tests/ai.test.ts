@@ -1,7 +1,45 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { aiTarget, canAttachFile, chatMessages, previewText, type Turn } from "../utils/ai";
 import { clampAiWidth, clampSidebarWidth, PANEL_GAP, RAIL_WIDTH } from "../utils/layout";
-import { promptSuggestions } from "../utils/promptSuggestions";
+import { promptSuggestions, replyChoices } from "../utils/promptSuggestions";
+import { readAiHistory, saveAiHistory } from "../utils/aiHistory";
+
+describe("AI 确认和刷新恢复", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("提取模型选项，普通确认问题提供兜底选项，示例代码和普通陈述不显示选项", () => {
+    expect(replyChoices("操作哪一个？\n可选回复：仅处理 A｜仅处理 B｜取消")).toEqual({
+      answer: "操作哪一个？", options: ["仅处理 A", "仅处理 B", "取消"],
+    });
+    expect(replyChoices("请确认是否删除这两个网络？（回复确认后我执行）").options).toEqual(["确认", "取消"]);
+    expect(replyChoices("当前没有容器接入。").options).toEqual([]);
+    expect(replyChoices("```txt\n请确认是否继续？\n```").options).toEqual([]);
+    expect(replyChoices("操作哪一个？\n可选回复：token=secret｜取消").options).toEqual([]);
+  });
+
+  it("恢复历史和选项，隔离模型接口，排除附件、凭据和中断回复的上下文", () => {
+    let raw = "";
+    vi.stubGlobal("sessionStorage", {
+      getItem: () => raw, setItem: (_: string, value: string) => { raw = value; }, removeItem: () => { raw = ""; },
+    });
+    saveAiHistory("one", [
+      { question: "查看", attachment: { name: "a.yml", text: "private-file" }, answer: "请确认", options: ["确认", "取消"] },
+      { question: "password=private-key", answer: "partial", steps: [{ id: "x", name: "list_networks", phase: "running" }] },
+    ], true);
+    expect(raw).not.toMatch(/private-file|private-key/);
+    expect(readAiHistory("two")).toEqual([]);
+    const history = readAiHistory("one");
+    expect(history[0].options).toEqual(["确认", "取消"]);
+    expect(history[1]).toMatchObject({ stopped: true, steps: [{ phase: "error" }] });
+    const messages = chatMessages([...history, { question: "继续", answer: "" }]);
+    expect(messages[1].content).toContain("确认｜取消");
+    expect(messages).toHaveLength(3);
+    saveAiHistory("one", []);
+    expect(raw).toBe("");
+    raw = "{bad";
+    expect(readAiHistory("one")).toEqual([]);
+  });
+});
 
 describe("AI side panel", () => {
   it("预测优先复用本轮最近的输入，保留前缀和缩进，合并重复建议", () => {

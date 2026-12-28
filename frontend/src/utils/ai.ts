@@ -26,6 +26,7 @@ export interface AiSettings {
 export type KeySource = "saved" | "environment" | "none";
 export interface Attachment { name: string; text: string }
 export interface Turn {
+  options?: string[];
   steps?: ToolStep[];
   question: string;
   attachment?: Attachment;
@@ -62,13 +63,17 @@ export function canAttachFile(name: string) {
   return !isEnvFile(name) && (isDockerfile(name) || /\.ya?ml$/i.test(name));
 }
 
-export function previewText(content: string, logs: boolean) {
-  const clean = content
+export function maskAiText(content: string) {
+  return content
     .replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*PRIVATE KEY-----|$)/g, "[已隐藏私钥]")
     .replace(/(\b[a-z][\w+.-]{0,30}:\/\/)[^\s/]+@/gi, "$1***@")
     .replace(/((?:password|passwd|secret(?:[_-]?key)?|access[_-]?key(?:[_-]?id)?|private[_-]?key|api[_-]?key|token|authorization|cookie)["']?\s*[:=]\s*).*/gi, "$1***")
     .replace(/\bBearer\s+[a-z\d._~+/-]+=*/gi, "Bearer ***")
     .replace(/\bsk-[a-z0-9_-]{12,}/gi, "***");
+}
+
+export function previewText(content: string, logs: boolean) {
+  const clean = maskAiText(content);
   if (clean.length <= 16000) return clean;
   return logs ? "…已截取末尾内容\n" + clean.slice(-16000) : clean.slice(0, 16000) + "\n…已截取开头内容";
 }
@@ -89,9 +94,10 @@ export function chatMessages(turns: Turn[]) {
     const turn = turns[i];
     if (turn.error || turn.stopped || !turn.answer) continue;
     const content = userText(turn);
-    budget -= content.length + turn.answer.length;
+    const answer = turn.options?.length ? turn.answer + "\n可选回复：" + turn.options.join("｜") : turn.answer;
+    budget -= content.length + answer.length;
     if (budget < 0) break;
-    result.unshift({ role: "user", content }, { role: "assistant", content: turn.answer });
+    result.unshift({ role: "user", content }, { role: "assistant", content: answer });
   }
   return result;
 }
