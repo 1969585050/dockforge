@@ -85,11 +85,13 @@ dockforge/
 - Windows 10/11（已安装 WebView2）
 - Docker Desktop / Docker Engine
 - Git CLI
-- 开发构建需要：Rust stable、`Node.js >= 20`、`pnpm`
+- 开发构建需要 Rust stable、`Node.js >= 20` 和 `pnpm`。Windows 使用 MSVC 工具链，并需要 Visual Studio C++ 生成工具及 Windows SDK。
 
 ## 开发与构建
 
-Windows 用户可直接双击或在 IDEA 中运行根目录的 `start.cmd` 幂等启动（启动前自动清理残留旧实例并前台运行，点击停止按钮即可关闭；传入 `start.cmd --rebuild` 可强制重新构建）。
+Windows 用户可双击或在 IDEA 中运行根目录的 `start.cmd`。已有正式版时脚本直接启动，首次运行或传入 `start.cmd --rebuild` 时从源码构建。脚本会在替换或启动程序前结束旧实例，在 IDEA 中点击停止按钮即可关闭程序。
+
+构建时，脚本优先使用 `%USERPROFILE%\.cargo\bin` 或 `PATH` 中已有的 Cargo，其次查找 `%CARGO_HOME%\bin`。使用便携 Rust 环境时，可将 `cargo` 和 `rustup` 两个目录放在仓库的 `.tools\` 下，分别包含 `cargo\bin\cargo.exe` 和 `rustup\toolchains\` 下的 stable MSVC 工具链。前面的位置都找不到 Cargo 时，脚本会在本次构建中使用这份工具链。
 
 ```powershell
 # 1. 运行核心 Rust 模块测试与检查
