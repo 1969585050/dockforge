@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, shallowRef } from "vue";
 import { api } from "../api/tauri";
+import { refreshQueue } from "../utils/refresh";
 import type { DockerOverview, ServiceSelection, ServiceTab } from "../types/dockforge";
 import TaskConsole from "./TaskConsole.vue";
 
@@ -16,20 +17,20 @@ function select(id?: string) {
   tab.value = "logs";
 }
 
-async function refresh() {
+const refresh = refreshQueue(async mode => {
   try {
-    overview.value = await api.getDockerOverview();
+    overview.value = await api.getDockerOverview(mode === "poll");
     const item = selected.value;
     if (item?.kind === "container" && !overview.value.containers.some(c => c.id === item.id)) select();
     error.value = overview.value.connected ? "" : "Docker 未连接";
   } catch (err) {
     error.value = String(err);
   }
-}
+});
 
 onMounted(() => {
-  void refresh();
-  timer = window.setInterval(refresh, 10000);
+  void refresh("poll");
+  timer = window.setInterval(() => void refresh("poll"), 10000);
 });
 onBeforeUnmount(() => window.clearInterval(timer));
 </script>
@@ -37,7 +38,7 @@ onBeforeUnmount(() => window.clearInterval(timer));
 <template>
   <TaskConsole detached expanded widescreen :project-name="selected ? null : props.project" :service-selected="selected"
     :overview="overview" :logs="[]" active-title="" :running="false" :container-busy="false" v-model:active-tab="tab"
-    @select-container="select" @select-service="select()" @refresh-overview="refresh"
+    @select-container="select" @select-service="select()" @refresh-overview="refresh('docker')"
     @open-url="url => api.openUrl(url).catch(err => error = String(err))" @notify="error = $event.text" />
   <div v-if="error" class="toast">{{ error }}</div>
 </template>

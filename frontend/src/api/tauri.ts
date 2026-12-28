@@ -45,6 +45,50 @@ export interface McpProjectChange {
   file: string | null;
 }
 
+type FolderResult = { Ok: StackFileEntry[] } | { Err: string };
+interface FolderRead {
+  path: [string, string];
+  resolve: (entries: StackFileEntry[]) => void;
+  reject: (error: unknown) => void;
+}
+let folderReads: FolderRead[] = [];
+
+// 同一轮展开或扫描的目录共用一次 IPC，单目录仍走原接口，逐目录传递错误。
+async function flushFolders() {
+  const batch = folderReads;
+  folderReads = [];
+  for (let i = 0; i < batch.length; i += 32) {
+    const group = batch.slice(i, i + 32);
+    try {
+      if (group.length === 1) {
+        const [stackName, folder] = group[0].path;
+        group[0].resolve(await invoke<StackFileEntry[]>("list_stack_entries", { stackName, folder }));
+        continue;
+      }
+      const results = await invoke<FolderResult[]>("list_stack_folders", { folders: group.map(r => r.path) });
+      group.forEach((read, j) => {
+        const result = results[j];
+        if ("Ok" in result) read.resolve(result.Ok);
+        else read.reject(result.Err);
+      });
+    } catch (err) {
+      group.forEach(read => read.reject(err));
+    }
+  }
+}
+
+async function gitRead<T>(signal: AbortSignal | undefined, read: (id: string) => Promise<T>) {
+  signal?.throwIfAborted();
+  const id = crypto.randomUUID();
+  const cancel = () => { void invoke("cancel_git_read", { requestId: id }).catch(() => {}); };
+  signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    return await read(id);
+  } finally {
+    signal?.removeEventListener("abort", cancel);
+  }
+}
+
 export const api = {
   checkEnvironment: () => invoke("check_environment"),
   setMcpDirtyProject: (project: string | null) => invoke<void>("set_mcp_dirty_project", { project }),
@@ -64,9 +108,13 @@ export const api = {
   restartApp: () => invoke<void>("restart_app"),
 
   listStacks: () => invoke<StackSummary[]>("list_stacks"),
+  refreshStacks: (poll: boolean) => invoke<StackSummary[] | null>("list_stacks", { poll }),
   getStack: (stackName: string) => invoke<StackDetail>("get_stack", { stackName }),
   listStackEntries: (stackName: string, folder: string) =>
-    invoke<StackFileEntry[]>("list_stack_entries", { stackName, folder }),
+    new Promise<StackFileEntry[]>((resolve, reject) => {
+      if (!folderReads.length) queueMicrotask(flushFolders);
+      folderReads.push({ path: [stackName, folder], resolve, reject });
+    }),
   createStackEntry: (stackName: string, relativePath: string, isDirectory: boolean) =>
     invoke<void>("create_stack_entry", { stackName, relativePath, isDirectory }),
   readStackFile: (stackName: string, relativeFile: string) =>
@@ -109,7 +157,7 @@ export const api = {
   runDockerfileContainer: (request: DockerfileRunRequest) =>
     invoke<TaskStartedResponse>("run_dockerfile_container", { request }),
 
-  getDockerOverview: () => invoke<DockerOverview>("get_docker_overview"),
+  getDockerOverview: (poll = false) => invoke<DockerOverview>("get_docker_overview", { poll }),
   containerAction: (
     id: string,
     action: ContainerAction,
@@ -118,8 +166,8 @@ export const api = {
   ) => invoke<void>("container_action", { id, action, force, removeVolumes }),
   getContainerLogs: (id: string, tail = 200) =>
     invoke<string>("get_container_logs", { id, tail }),
-  getComposeProjectLogs: (project: string, tail = 80) =>
-    invoke<ProjectLogLine[]>("get_compose_project_logs", { project, tail }),
+  getComposeProjectLogs: (project: string, tail = 80, service?: string) =>
+    invoke<ProjectLogLine[]>("get_compose_project_logs", { project, tail, service }),
   inspectContainer: (id: string) => invoke<string>("inspect_container", { id }),
   exportImages(imageIds: string[], name: string, report: (bytes: number) => void) {
     const progress = new Channel<number>();
@@ -137,11 +185,21 @@ export const api = {
     invoke<GitIgnorePlan>("git_ignore_plan", { path, mode }),
   gitAction: (action: GitAction) => invoke<void>("git_action", { action }),
   gitDiff: (path: string, range?: GitRange) => invoke<string>("git_diff", { path, range }),
+  gitDiffStream: (path: string, range: GitRange | undefined, signal: AbortSignal, append: (chunk: string) => void) =>
+    gitRead(signal, requestId => new Promise<void>((resolve, reject) => {
+      const output = new Channel<string | null>();
+      output.onmessage = chunk => {
+        if (chunk === null) resolve();
+        else if (!signal.aborted) append(chunk);
+      };
+      invoke("git_diff_stream", { path, range, requestId, output }).catch(reject);
+    })),
   gitPushPreview: (remote: string) => invoke<GitPushPreview>("git_push_preview", { remote }),
   gitPushFiles: (range: GitRange) => invoke<GitChange[]>("git_push_files", { range }),
   gitHistory: () => invoke<GitCommit[]>("git_history"),
-  gitLog: (query: GitLogQuery, offset = 0) =>
-    invoke<{ rows: GitLogEntry[]; next: number | null }>("git_log", { query: { ...query, offset } }),
+  gitLog: (query: GitLogQuery, offset = 0, signal?: AbortSignal) =>
+    gitRead(signal, requestId => invoke<{ rows: GitLogEntry[]; next: number | null }>("git_log",
+      { query: { ...query, offset }, requestId })),
 
   pickDirectory: async (title = "选择包含 Compose/Dockerfile 的目录"): Promise<string | null> => {
     const selected = await open({ directory: true, multiple: false, title });
@@ -178,8 +236,9 @@ export const api = {
     return typeof selected === "string" ? selected : null;
   },
 
-  onTaskLog: (handler: (event: TaskLogEvent) => void): Promise<UnlistenFn> =>
-    listen<TaskLogEvent>("dockforge://task-log", (e) => handler(e.payload)),
+  onTaskLogs: (handler: (events: TaskLogEvent[]) => void): Promise<UnlistenFn> =>
+    listen<TaskLogEvent | TaskLogEvent[]>("dockforge://task-log", ({ payload }) =>
+      handler(Array.isArray(payload) ? payload : [payload])),
   onTaskDone: (handler: (event: TaskFinishedEvent) => void): Promise<UnlistenFn> =>
     listen<TaskFinishedEvent>("dockforge://task-done", (e) => handler(e.payload)),
   onDragDrop: (handler: (event: DragDropEvent) => void): Promise<UnlistenFn> =>

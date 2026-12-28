@@ -539,11 +539,8 @@ fn inspect_stack_dir(name: &str, dir: &Path) -> Result<StackSummary> {
 
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        if is_link(&entry.metadata()?) {
+        let meta = entry.metadata()?;
+        if !meta.is_file() || is_link(&meta) {
             continue;
         }
         file_count += 1;
@@ -562,11 +559,9 @@ fn inspect_stack_dir(name: &str, dir: &Path) -> Result<StackSummary> {
             has_env_example = true;
         }
 
-        if let Ok(meta) = entry.metadata() {
-            if let Ok(mod_time) = meta.modified() {
-                if latest_modified.is_none_or(|cur| mod_time > cur) {
-                    latest_modified = Some(mod_time);
-                }
+        if let Ok(mod_time) = meta.modified() {
+            if latest_modified.is_none_or(|cur| mod_time > cur) {
+                latest_modified = Some(mod_time);
             }
         }
     }

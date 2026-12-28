@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
 
 use chrono::Utc;
 use dockforge_core::{
@@ -21,6 +22,7 @@ use dockforge_sync::workspace::{
 use tauri::{AppHandle, Emitter, Manager, State};
 use uuid::Uuid;
 
+use crate::snapshots::{DockerSnapshots, LibraryState};
 use crate::AppState;
 
 const EVENT_TASK_LOG: &str = "dockforge://task-log";
@@ -86,7 +88,9 @@ pub async fn import_layout_from_file(
 
 #[tauri::command]
 pub async fn classify_dropped_paths(paths: Vec<String>) -> Result<DroppedPathsInfo, String> {
-    Ok(classify_paths_core(&paths))
+    tokio::task::spawn_blocking(move || classify_paths_core(&paths))
+        .await
+        .map_err(|err| err.to_string())
 }
 
 #[tauri::command]
@@ -112,13 +116,34 @@ pub async fn check_environment() -> Result<EnvironmentCheck, String> {
     })
 }
 
-#[tauri::command]
-pub async fn list_stacks(state: State<'_, AppState>) -> Result<Vec<StackSummary>, String> {
-    state
-        .library()
+async fn with_library<T: Send + 'static>(
+    state: &AppState,
+    operation: impl FnOnce(dockforge_core::TemplateLibraryManager) -> dockforge_core::Result<T>
+        + Send
+        + 'static,
+) -> Result<T, String> {
+    let library = state.library().await;
+    tokio::task::spawn_blocking(move || operation(library))
         .await
-        .list_stacks()
-        .map_err(|e| e.to_string())
+        .map_err(|err| err.to_string())?
+        .map_err(String::from)
+}
+
+#[tauri::command]
+pub async fn list_stacks(
+    state: State<'_, AppState>,
+    monitor: State<'_, LibraryState>,
+    poll: Option<bool>,
+) -> Result<Option<Vec<StackSummary>>, String> {
+    let monitor = monitor.inner().clone();
+    with_library(&state, move |lib| match poll {
+        Some(poll) => monitor
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .scan(&lib, poll),
+        None => lib.list_stacks().map(Some),
+    })
+    .await
 }
 
 #[tauri::command]
@@ -126,11 +151,7 @@ pub async fn get_stack(
     state: State<'_, AppState>,
     stack_name: String,
 ) -> Result<StackDetail, String> {
-    state
-        .library()
-        .await
-        .get_stack(&stack_name)
-        .map_err(|e| e.to_string())
+    with_library(&state, move |lib| lib.get_stack(&stack_name)).await
 }
 
 #[tauri::command]
@@ -139,7 +160,24 @@ pub async fn list_stack_entries(
     stack_name: String,
     folder: String,
 ) -> Result<Vec<StackFileEntry>, String> {
-    Ok(state.library().await.list_entries(&stack_name, &folder)?)
+    with_library(&state, move |lib| lib.list_entries(&stack_name, &folder)).await
+}
+
+#[tauri::command]
+pub async fn list_stack_folders(
+    state: State<'_, AppState>,
+    folders: Vec<(String, String)>,
+) -> Result<Vec<Result<Vec<StackFileEntry>, String>>, String> {
+    if folders.len() > 32 {
+        return Err("一次最多读取 32 个目录".into());
+    }
+    with_library(&state, move |lib| {
+        Ok(folders
+            .into_iter()
+            .map(|(stack, folder)| lib.list_entries(&stack, &folder).map_err(String::from))
+            .collect())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -149,10 +187,10 @@ pub async fn create_stack_entry(
     relative_path: String,
     is_directory: bool,
 ) -> Result<(), String> {
-    Ok(state
-        .library()
-        .await
-        .create_entry(&stack_name, &relative_path, is_directory)?)
+    with_library(&state, move |lib| {
+        lib.create_entry(&stack_name, &relative_path, is_directory)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -161,11 +199,10 @@ pub async fn read_stack_file(
     stack_name: String,
     relative_file: String,
 ) -> Result<String, String> {
-    state
-        .library()
-        .await
-        .read_file(&stack_name, &relative_file)
-        .map_err(|e| e.to_string())
+    with_library(&state, move |lib| {
+        lib.read_file(&stack_name, &relative_file)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -175,11 +212,10 @@ pub async fn save_stack_file(
     relative_file: String,
     content: String,
 ) -> Result<(), String> {
-    state
-        .library()
-        .await
-        .write_file(&stack_name, &relative_file, &content)
-        .map_err(|e| e.to_string())
+    with_library(&state, move |lib| {
+        lib.write_file(&stack_name, &relative_file, &content)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -188,11 +224,10 @@ pub async fn delete_stack_file(
     stack_name: String,
     relative_file: String,
 ) -> Result<(), String> {
-    state
-        .library()
-        .await
-        .delete_file(&stack_name, &relative_file)
-        .map_err(|e| e.to_string())
+    with_library(&state, move |lib| {
+        lib.delete_file(&stack_name, &relative_file)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -200,11 +235,7 @@ pub async fn create_stack(
     state: State<'_, AppState>,
     request: CreateStackRequest,
 ) -> Result<StackDetail, String> {
-    state
-        .library()
-        .await
-        .create_stack(request)
-        .map_err(|e| e.to_string())
+    with_library(&state, move |lib| lib.create_stack(request)).await
 }
 
 #[tauri::command]
@@ -212,11 +243,7 @@ pub async fn import_stack(
     state: State<'_, AppState>,
     request: ImportStackRequest,
 ) -> Result<StackDetail, String> {
-    state
-        .library()
-        .await
-        .import_stack(request)
-        .map_err(|e| e.to_string())
+    with_library(&state, move |lib| lib.import_stack(request)).await
 }
 
 #[tauri::command]
@@ -224,20 +251,17 @@ pub async fn upload_stack_files(
     state: State<'_, AppState>,
     request: UploadFilesRequest,
 ) -> Result<StackDetail, String> {
-    state
-        .library()
-        .await
-        .upload_files(request)
-        .map_err(|e| e.to_string())
+    with_library(&state, move |lib| lib.upload_files(request)).await
 }
 
 #[tauri::command]
 pub async fn delete_stack(state: State<'_, AppState>, stack_name: String) -> Result<(), String> {
-    let lib = state.library().await;
-    let project = lib
-        .resolve_stack_dir(&stack_name)
-        .map_err(|e| e.to_string())?;
-    lib.delete_stack(&stack_name).map_err(|e| e.to_string())?;
+    let project = with_library(&state, move |lib| {
+        let project = lib.resolve_stack_dir(&stack_name)?;
+        lib.delete_stack(&stack_name)?;
+        Ok(project)
+    })
+    .await?;
     state.set_working_dir(project, None).await
 }
 
@@ -263,11 +287,7 @@ pub async fn generate_env_example(
     state: State<'_, AppState>,
     stack_name: String,
 ) -> Result<String, String> {
-    state
-        .library()
-        .await
-        .generate_env_example(&stack_name)
-        .map_err(|e| e.to_string())
+    with_library(&state, move |lib| lib.generate_env_example(&stack_name)).await
 }
 
 #[tauri::command]
@@ -467,20 +487,12 @@ pub async fn run_dockerfile_container(
 }
 
 #[tauri::command]
-pub async fn get_docker_overview() -> Result<DockerOverview, String> {
-    match DockerEngine::connect_local() {
-        Ok(engine) => Ok(engine.overview().await),
-        Err(err) => Ok(DockerOverview {
-            connected: false,
-            server_version: None,
-            api_version: None,
-            error: Some(err.to_string()),
-            containers: Vec::new(),
-            images: Vec::new(),
-            volumes: Vec::new(),
-            networks: Vec::new(),
-        }),
-    }
+pub async fn get_docker_overview(
+    snapshots: State<'_, DockerSnapshots>,
+    window: tauri::WebviewWindow,
+    poll: Option<bool>,
+) -> Result<DockerOverview, String> {
+    Ok(snapshots.read(window.label(), poll.unwrap_or(false)).await)
 }
 
 #[tauri::command]
@@ -515,10 +527,11 @@ pub async fn get_container_logs(id: String, tail: Option<usize>) -> Result<Strin
 pub async fn get_compose_project_logs(
     project: String,
     tail: Option<usize>,
+    service: Option<String>,
 ) -> Result<Vec<ProjectLogLine>, String> {
     let engine = DockerEngine::connect_local().map_err(|e| e.to_string())?;
     engine
-        .compose_project_logs(&project, tail.unwrap_or(80))
+        .compose_service_logs(&project, service.as_deref(), tail.unwrap_or(80))
         .await
         .map_err(|e| e.to_string())
 }
@@ -640,12 +653,80 @@ pub async fn git_history(state: State<'_, AppState>) -> Result<Vec<Commit>, Stri
     Ok(workspace::history(state.library().await.root()).await?)
 }
 
+#[derive(Default)]
+pub struct GitReads(std::sync::Mutex<std::collections::HashMap<String, CancellationToken>>);
+
+impl GitReads {
+    async fn read<T>(
+        &self,
+        id: String,
+        task: impl std::future::Future<Output = dockforge_core::Result<T>>,
+    ) -> Result<T, String> {
+        let token = CancellationToken::new();
+        {
+            let mut reads = self.0.lock().unwrap_or_else(|err| err.into_inner());
+            if reads.contains_key(&id) {
+                return Err("重复的 Git 读取请求".into());
+            }
+            reads.insert(id.clone(), token.clone());
+        }
+        let result = tokio::select! {
+            _ = token.cancelled() => Err("已取消读取".into()),
+            result = task => result.map_err(String::from),
+        };
+        self.0
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .remove(&id);
+        result
+    }
+}
+
+#[tauri::command]
+pub fn cancel_git_read(reads: State<'_, GitReads>, request_id: String) {
+    if let Some(token) = reads
+        .0
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .get(&request_id)
+    {
+        token.cancel();
+    }
+}
+
 #[tauri::command]
 pub async fn git_log(
     state: State<'_, AppState>,
+    reads: State<'_, GitReads>,
+    request_id: Option<String>,
     query: workspace::LogQuery,
 ) -> Result<workspace::LogPage, String> {
-    Ok(workspace::log_page(state.library().await.root(), query).await?)
+    let library = state.library().await;
+    let task = workspace::log_page(library.root(), query);
+    match request_id {
+        Some(id) => reads.read(id, task).await,
+        None => Ok(task.await?),
+    }
+}
+
+#[tauri::command]
+pub async fn git_diff_stream(
+    state: State<'_, AppState>,
+    reads: State<'_, GitReads>,
+    request_id: String,
+    path: String,
+    range: Option<GitRange>,
+    output: tauri::ipc::Channel<Option<String>>,
+) -> Result<(), String> {
+    let library = state.library().await;
+    let stream = workspace::stream_diff(library.root(), &path, range.as_ref(), |chunk| {
+        output
+            .send(Some(chunk))
+            .map_err(|err| dockforge_core::DockForgeError::Sync(err.to_string()))
+    });
+    reads.read(request_id, stream).await?;
+    // 大块数据可能异步传送，结束标记与文本在同一有序通道发送。
+    output.send(None).map_err(|err| err.to_string())
 }
 
 #[tauri::command]
@@ -720,25 +801,45 @@ fn spawn_docker_task(
             },
         );
 
+        // stdout、stderr 共用有界缓冲。在同一把锁内发送，避免定时刷新和满批刷新乱序。
+        let pending = Arc::new(std::sync::Mutex::new(Vec::with_capacity(128)));
+        let buffer = Arc::clone(&pending);
         let app_for_log = app.clone();
         let tid_log = task_id_clone.clone();
         let title_log = title_clone.clone();
         let cb: LogCallback = Arc::new(move |stream: &str, line: &str| {
-            let _ = app_for_log.emit(
-                EVENT_TASK_LOG,
-                TaskLogEvent {
-                    task_id: tid_log.clone(),
-                    title: title_log.clone(),
-                    stream: stream.to_string(),
-                    line: line.to_string(),
-                    timestamp: Utc::now().to_rfc3339(),
-                },
-            );
+            let mut batch = buffer.lock().unwrap_or_else(|err| err.into_inner());
+            batch.push(TaskLogEvent {
+                task_id: tid_log.clone(),
+                title: title_log.clone(),
+                stream: stream.to_string(),
+                line: line.to_string(),
+                timestamp: Utc::now().to_rfc3339(),
+            });
+            if batch.len() >= 128 {
+                let _ = app_for_log.emit(EVENT_TASK_LOG, batch.as_slice());
+                batch.clear();
+            }
         });
 
-        let result = runner
-            .run_command("docker", &args, cwd.as_deref(), cb)
-            .await;
+        let flush = || {
+            let mut batch = pending.lock().unwrap_or_else(|err| err.into_inner());
+            if !batch.is_empty() {
+                let _ = app.emit(EVENT_TASK_LOG, batch.as_slice());
+                batch.clear();
+            }
+        };
+        let run = runner.run_command("docker", &args, cwd.as_deref(), cb);
+        tokio::pin!(run);
+        let mut tick = tokio::time::interval(std::time::Duration::from_millis(32));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let result = loop {
+            tokio::select! {
+                result = &mut run => break result,
+                _ = tick.tick() => flush(),
+            }
+        };
+        flush();
 
         let finished = match result {
             Ok(exec) => {
@@ -749,7 +850,7 @@ fn spawn_docker_task(
                 };
                 if exec.success {
                     if let Some(dir) = delete_dir_on_success {
-                        match std::fs::remove_dir_all(&dir) {
+                        match tokio::fs::remove_dir_all(&dir).await {
                             Ok(()) => {
                                 msg = "已卸载容器并删除本地项目目录".to_string();
                                 if let Err(e) =
@@ -788,5 +889,27 @@ fn spawn_docker_task(
         task_id,
         title,
         command,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn aborting_a_read_does_not_cancel_another_or_leave_a_pending_id() {
+        let reads = GitReads::default();
+        let first = reads.read(
+            "first".into(),
+            std::future::pending::<dockforge_core::Result<()>>(),
+        );
+        let other = async {
+            reads.0.lock().unwrap().get("first").unwrap().cancel();
+            reads.read("other".into(), async { Ok(42) }).await
+        };
+        let (cancelled, result) = tokio::join!(biased; first, other);
+        assert!(cancelled.is_err());
+        assert_eq!(result.unwrap(), 42);
+        assert!(reads.0.lock().unwrap().is_empty());
     }
 }

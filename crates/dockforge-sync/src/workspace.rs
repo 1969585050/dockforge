@@ -166,22 +166,28 @@ pub enum GitAction {
 }
 
 pub(crate) async fn working_tree(dir: &Path) -> Result<WorkingTree> {
+    read_tree(dir, true, None).await
+}
+
+async fn read_tree(dir: &Path, ignored: bool, path: Option<&str>) -> Result<WorkingTree> {
     // NUL 分隔保留空格和非 ASCII 文件名。重命名按删除和新增展示。
-    let output = run_git(
-        dir,
-        &[
-            "status",
-            "--porcelain=v2",
-            "-z",
-            "--branch",
-            "--no-renames",
-            "--ignored=matching",
-            "-uall",
-        ],
-        None,
-        None,
-    )
-    .await?;
+    let mut args = vec![
+        "--literal-pathspecs",
+        "status",
+        "--porcelain=v2",
+        "-z",
+        "--no-renames",
+        "-uall",
+    ];
+    if ignored {
+        args.push("--ignored=matching");
+    }
+    if let Some(path) = path {
+        args.extend(["--", path]);
+    } else {
+        args.push("--branch");
+    }
+    let output = run_git(dir, &args, None, Some(&[("GIT_OPTIONAL_LOCKS", "0")])).await?;
     let mut tree = WorkingTree::default();
     let mut removed = HashSet::new();
     for entry in output.split_terminator('\0') {
@@ -366,7 +372,7 @@ fn validate_hash(hash: &str) -> Result<()> {
 }
 
 impl GitRange {
-    async fn compare(&self, dir: &Path, path: Option<&str>) -> Result<String> {
+    fn compare_args<'a>(&'a self, dir: &Path, path: Option<&'a str>) -> Result<Vec<&'a str>> {
         ensure_initialized(dir)?;
         for hash in std::iter::once(&self.head).chain(self.base.as_ref()) {
             validate_hash(hash)?;
@@ -399,11 +405,11 @@ impl GitRange {
             }
             args.push(file);
         }
-        run_git(dir, &args, None, None).await
+        Ok(args)
     }
 
     pub async fn changes(&self, dir: &Path) -> Result<Vec<Change>> {
-        let output = self.compare(dir, None).await?;
+        let output = run_git(dir, &self.compare_args(dir, None)?, None, None).await?;
         let mut entries = output.split_terminator('\0');
         let mut files = Vec::new();
         while let (Some(status), Some(path)) = (entries.next(), entries.next()) {
@@ -413,21 +419,14 @@ impl GitRange {
     }
 
     pub async fn patch(&self, dir: &Path, path: &str) -> Result<String> {
-        self.compare(dir, Some(path)).await
+        run_git(dir, &self.compare_args(dir, Some(path))?, None, None).await
     }
 }
 
-fn checked_change<'a>(
-    tree: &'a WorkingTree,
-    path: &str,
-    allow_sensitive: bool,
-) -> Result<&'a Change> {
-    let change = tree
-        .changes
-        .iter()
-        .find(|file| file.path == path)
-        .ok_or_else(|| DockForgeError::InvalidInput("文件已变化，请刷新更改列表".into()))?;
-    if (change.sensitive && !allow_sensitive) || path.ends_with('/') {
+fn checked_change(change: Option<&Change>, allow_sensitive: bool) -> Result<&Change> {
+    let change =
+        change.ok_or_else(|| DockForgeError::InvalidInput("文件已变化，请刷新更改列表".into()))?;
+    if (change.sensitive && !allow_sensitive) || change.path.ends_with('/') {
         return Err(DockForgeError::SecurityViolation(
             "敏感文件需要单独确认，嵌套仓库请单独管理".into(),
         ));
@@ -436,42 +435,80 @@ fn checked_change<'a>(
 }
 
 pub async fn diff(dir: &Path, path: &str) -> Result<String> {
-    ensure_initialized(dir)?;
-    let tree = working_tree(dir).await?;
-    let file = checked_change(&tree, path, false)?;
-    if file.status == "?" || file.status.starts_with('A') {
-        let full = dir.join(path);
-        let meta = fs::symlink_metadata(&full)?;
-        if !meta.is_file()
-            || meta.len() > 512 * 1024
-            || !full.canonicalize()?.starts_with(dir.canonicalize()?)
-        {
-            return Ok("不预览链接或超过 512 KiB 的新文件".into());
+    let mut text = String::new();
+    stream_diff(dir, path, None, |part| {
+        text.push_str(&part);
+        Ok(())
+    })
+    .await?;
+    Ok(text)
+}
+
+pub async fn stream_diff(
+    dir: &Path,
+    path: &str,
+    range: Option<&GitRange>,
+    mut send: impl FnMut(String) -> Result<()>,
+) -> Result<()> {
+    let args = if let Some(range) = range {
+        range.compare_args(dir, Some(path))?
+    } else {
+        ensure_initialized(dir)?;
+        let tree = read_tree(dir, false, Some(path)).await?;
+        let file = checked_change(tree.changes.iter().find(|file| file.path == path), false)?;
+        if file.status == "?" || file.status.starts_with('A') {
+            return send(new_file_preview(dir, path).await?);
         }
-        let data = fs::read(full)?;
-        if data.is_empty() {
-            return Ok("新增空文件".into());
+        let mut args = vec![
+            "--literal-pathspecs",
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+        ];
+        if file.untracking {
+            args.push("--cached");
         }
-        if data.contains(&0) {
-            return Ok("二进制文件".into());
+        args.extend(["HEAD", "--", path]);
+        args
+    };
+    let mut chunk = String::new();
+    crate::git_sync::stream_git(dir, &args, b'\n', |line| {
+        chunk.push_str(&String::from_utf8_lossy(line));
+        if chunk.len() >= 65536 {
+            send(std::mem::take(&mut chunk))?;
         }
-        return Ok(String::from_utf8_lossy(&data)
-            .lines()
-            .map(|line| format!("+{line}\n"))
-            .collect());
+        Ok(true)
+    })
+    .await?;
+    if !chunk.is_empty() {
+        send(chunk)?;
     }
-    let mut args = vec![
-        "--literal-pathspecs",
-        "diff",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--no-color",
-    ];
-    if file.untracking {
-        args.push("--cached");
+    Ok(())
+}
+
+async fn new_file_preview(dir: &Path, path: &str) -> Result<String> {
+    let full = dir.join(path);
+    let meta = tokio::fs::symlink_metadata(&full).await?;
+    if !meta.is_file()
+        || meta.len() > 512 * 1024
+        || !tokio::fs::canonicalize(&full)
+            .await?
+            .starts_with(tokio::fs::canonicalize(dir).await?)
+    {
+        return Ok("不预览链接或超过 512 KiB 的新文件".into());
     }
-    args.extend(["HEAD", "--", path]);
-    run_git(dir, &args, None, None).await
+    let data = tokio::fs::read(full).await?;
+    if data.is_empty() {
+        return Ok("新增空文件".into());
+    }
+    if data.contains(&0) {
+        return Ok("二进制文件".into());
+    }
+    Ok(String::from_utf8_lossy(&data)
+        .lines()
+        .map(|line| format!("+{line}\n"))
+        .collect())
 }
 
 async fn validate_branch(dir: &Path, branch: &str) -> Result<()> {

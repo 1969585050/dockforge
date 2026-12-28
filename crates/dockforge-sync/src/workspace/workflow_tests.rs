@@ -35,6 +35,92 @@ async fn init() -> tempfile::TempDir {
 }
 
 #[tokio::test]
+async fn sparse_log_pages_keep_the_first_match_after_the_cursor() {
+    use std::io::Write;
+    let tmp = init().await;
+    let dir = tmp.path();
+    let mut input = tempfile::NamedTempFile::new().unwrap();
+    for i in 0..1206 {
+        let kind = if i % 6 == 0 { "match" } else { "skip" };
+        let subject = format!("{kind}-{i}");
+        writeln!(input, "commit refs/heads/history\ncommitter Test <test@example.com> {} +0000\ndata {}\n{subject}\n", 1000000000 + i, subject.len()).unwrap();
+    }
+    let mut import = tokio::process::Command::new("git");
+    #[cfg(windows)]
+    import.creation_flags(0x0800_0000);
+    let output = import
+        .current_dir(dir)
+        .args(["fast-import", "--quiet"])
+        .stdin(std::fs::File::open(input.path()).unwrap())
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let query = |offset: usize| {
+        serde_json::from_value::<LogQuery>(json!({
+            "reference": "refs/heads/history", "text": "^match-", "regex": true, "offset": offset,
+        }))
+        .unwrap()
+    };
+    let first = log_page(dir, query(0)).await.unwrap();
+    assert_eq!(first.rows.len(), 200);
+    assert_eq!(first.rows[0].subject, "match-1200");
+    assert_eq!(first.rows[199].subject, "match-6");
+    let last = log_page(dir, query(first.next.unwrap())).await.unwrap();
+    assert_eq!(last.rows.len(), 1);
+    assert_eq!(last.rows[0].subject, "match-0");
+    assert!(last.next.is_none());
+    let page = log_page(dir, LogQuery::default()).await.unwrap();
+    assert_eq!(page.next, Some(200));
+}
+
+#[tokio::test]
+async fn streamed_diff_preserves_unicode_newlines_and_sensitive_file_checks() {
+    let tmp = init().await;
+    let dir = tmp.path();
+    let path = "compose.yml";
+    fs::write(dir.join(path), "服务端口: 8080\n".repeat(12000)).unwrap();
+    let expected = run_git(dir, &["diff", "--no-color", "HEAD", "--", path], None, None)
+        .await
+        .unwrap();
+    let mut chunks = Vec::new();
+    stream_diff(dir, path, None, |part| {
+        chunks.push(part);
+        Ok(())
+    })
+    .await
+    .unwrap();
+    assert!(chunks.len() > 1);
+    assert_eq!(chunks.concat(), expected);
+    let base = git(dir, &["rev-parse", "HEAD"]).await;
+    git(dir, &["commit", "-am", "large"]).await;
+    let range = GitRange {
+        head: git(dir, &["rev-parse", "HEAD"]).await,
+        base: Some(base),
+    };
+    chunks.clear();
+    stream_diff(dir, path, Some(&range), |part| {
+        chunks.push(part);
+        Ok(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(chunks.concat(), range.patch(dir, path).await.unwrap());
+    fs::write(dir.join(".env"), "secret").unwrap();
+    for revisions in [None, Some(&range)] {
+        assert!(
+            stream_diff(dir, ".env", revisions, |_| panic!("sensitive data"))
+                .await
+                .is_err()
+        );
+    }
+}
+
+#[tokio::test]
 async fn checkout_verifies_tag_or_revision_and_protects_uncommitted_files() {
     let tmp = init().await;
     let dir = tmp.path();

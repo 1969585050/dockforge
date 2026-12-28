@@ -1,5 +1,11 @@
 import type { TaskLogEvent } from "../types/dockforge";
 
+export function appendTaskLogs(previous: TaskLogEvent[], batch: TaskLogEvent[]) {
+  const limit = 2000;
+  if (batch.length >= limit) return batch.slice(-limit);
+  return previous.slice(Math.max(0, previous.length + batch.length - limit)).concat(batch);
+}
+
 function escapeHtml(text: string): string {
   return text
     .replace(/&/g, "&amp;")

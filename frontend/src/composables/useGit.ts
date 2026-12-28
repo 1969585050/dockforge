@@ -1,6 +1,7 @@
 import { onBeforeUnmount, onMounted, shallowRef, watch } from "vue";
 import { api, isTauriRuntime } from "../api/tauri";
 import { integrationMessage } from "../utils/git";
+import { refreshQueue } from "../utils/refresh";
 import { useBranchRefresh } from "./useBranchRefresh";
 import type { GitAction, GitActivity, GitAddPolicy, GitOverview } from "../types/dockforge";
 
@@ -42,7 +43,8 @@ export function useGit(options: {
   const addPolicy = shallowRef<GitAddPolicy>(saved === "auto" || saved === "manual" ? saved : "ask");
   watch(addPolicy, (value) => localStorage.setItem(addPolicyKey, value));
   const tracking = shallowRef<Extract<GitAction, { kind: "track" | "untrack" }>>();
-  let request = 0;
+  let focusTimer: number | undefined;
+  let lastRefresh = 0;
 
   // 控制台只记录动作和结果，不保存命令参数、文件内容、远程地址或凭据。
   function record(message: string, status: GitActivity["status"]) {
@@ -50,17 +52,30 @@ export function useGit(options: {
     activity.value = [...activity.value.slice(-199), { time, message, status }];
   }
 
-  async function refresh() {
+  const read = refreshQueue(async () => {
     if (!isTauriRuntime()) return;
-    const id = ++request;
     try {
-      const result = await api.gitOverview();
-      if (id !== request) return;
-      repo.value = result;
+      repo.value = await api.gitOverview();
       error.value = "";
     } catch (err) {
-      if (id === request) error.value = String(err);
+      error.value = String(err);
+    } finally {
+      lastRefresh = Date.now();
     }
+  });
+
+  function refresh() {
+    window.clearTimeout(focusTimer);
+    return read("all");
+  }
+
+  function onFocus() {
+    window.clearTimeout(focusTimer);
+    if (busy.value) return;
+    // 窗口切换和文件选择器可能连续触发 focus，保留最后一次检查。
+    focusTimer = window.setTimeout(() => {
+      if (!busy.value) void read("poll");
+    }, Math.max(150, lastRefresh + 1200 - Date.now()));
   }
 
   const branchRefresh = useBranchRefresh(() => {
@@ -121,8 +136,9 @@ export function useGit(options: {
 
   function offerTracking(created: string[]) {
     if (addPolicy.value === "manual" || !repo.value?.initialized || error.value) return;
+    const createdPaths = new Set(created);
     const paths = repo.value.changes
-      .filter(file => file.status === "?" && !file.sensitive && created.includes(file.path))
+      .filter(file => file.status === "?" && !file.sensitive && createdPaths.has(file.path))
       .map(file => file.path);
     if (!paths.length) return;
     if (addPolicy.value === "auto") void run({ kind: "track", paths });
@@ -137,7 +153,10 @@ export function useGit(options: {
     tracking.value = undefined;
   }
 
-  onMounted(() => window.addEventListener("focus", refresh));
-  onBeforeUnmount(() => window.removeEventListener("focus", refresh));
+  onMounted(() => window.addEventListener("focus", onFocus));
+  onBeforeUnmount(() => {
+    window.removeEventListener("focus", onFocus);
+    window.clearTimeout(focusTimer);
+  });
   return { repo, busy, error, activity, refresh, branchRefresh, run, addPolicy, tracking, offerTracking, answerTracking };
 }

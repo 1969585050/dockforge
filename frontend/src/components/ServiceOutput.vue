@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onMounted, ref, shallowRef, watch } from "vue";
 import { ArrowDownToLine, RefreshCw, Trash2, WrapText } from "lucide-vue-next";
 import { api } from "../api/tauri";
+import { useRowWindow } from "../composables/useRowWindow";
 import type { DockerOverview, ProjectLogLine, TaskLogEvent } from "../types/dockforge";
 import { formatConsoleLineHtml } from "../utils/consoleFormat";
 import { containerLogLines, parseLogLineSegments } from "../utils/grouping";
@@ -24,7 +25,7 @@ const emit = defineEmits<{
 
 const bodyEl = ref<HTMLElement | null>(null);
 const wrapLines = ref(false);
-const lines = ref<ProjectLogLine[]>([]);
+const lines = shallowRef<ProjectLogLine[]>([]);
 const loading = ref(false);
 const error = ref("");
 const containerPortsMap = computed(() => new Map(props.overview.containers.map(c => [c.id, c.ports])));
@@ -34,6 +35,22 @@ const visibleLines = computed(() => {
     c.composeProject === props.projectName && c.composeService === props.serviceName).map(c => c.id));
   return lines.value.filter(line => ids.has(line.containerId));
 });
+
+const count = computed(() => !props.visible ? 0 : props.consoleMode ? props.logs.length : visibleLines.value.length);
+const { range, sync } = useRowWindow(bodyEl, () => count.value, () => wrapLines.value ? 0 : 21);
+let nextKey = 0;
+const formatted = new WeakMap<TaskLogEvent, { key: number; html: string }>();
+const taskRows = computed(() => props.logs.slice(range.value.start, range.value.end).map(item => {
+  let row = formatted.get(item);
+  if (!row) {
+    row = { key: ++nextKey, html: formatConsoleLineHtml(item) };
+    formatted.set(item, row);
+  }
+  return row;
+}));
+const projectRows = computed(() => visibleLines.value.slice(range.value.start, range.value.end).map(item => ({
+  ...item, segments: parseLogLineSegments(item.line, containerPortsMap.value.get(item.containerId)),
+})));
 
 let request = 0;
 function clearLines() {
@@ -52,7 +69,7 @@ async function refresh() {
   try {
     const result = containerId
       ? containerLogLines(containerId, await api.getContainerLogs(containerId, 300))
-      : await api.getComposeProjectLogs(projectName!, 80);
+      : await api.getComposeProjectLogs(projectName!, 80, props.serviceName || undefined);
     if (token === request) lines.value = result;
   } catch (err) {
     if (token === request) error.value = String(err);
@@ -71,13 +88,17 @@ watch(
 );
 
 watch(
-  () => [props.logs.length, lines.value, props.visible, props.consoleMode],
+  () => [props.visible && props.consoleMode ? props.logs : null, lines.value, props.visible, props.consoleMode],
   scrollToBottom,
   { flush: "post" },
 );
 
+onMounted(scrollToBottom);
 function scrollToBottom() {
-  if (bodyEl.value) bodyEl.value.scrollTop = bodyEl.value.scrollHeight;
+  if (props.visible && bodyEl.value) {
+    bodyEl.value.scrollTop = bodyEl.value.scrollHeight;
+    sync();
+  }
 }
 
 function handleClear() {
@@ -91,14 +112,17 @@ function handleClear() {
     <div
       ref="bodyEl"
       class="console-body"
-      :class="{ 'wrap-lines': wrapLines }"
+      :class="{ 'wrap-lines': wrapLines, 'fixed-lines': !wrapLines && count > 120 }"
     >
+      <div v-if="range.before" aria-hidden="true" :style="{ height: range.before + 'px' }" />
       <template v-if="consoleMode">
         <div
-          v-for="(item, idx) in logs"
-          :key="idx"
+          v-for="(item, idx) in taskRows"
+          :key="item.key"
+          :data-row-index="range.start + idx"
+          v-memo="[item, range.start + idx]"
           class="console-line"
-          v-html="formatConsoleLineHtml(item)"
+          v-html="item.html"
         />
         <div v-if="logs.length === 0" style="color: var(--text-dim)">
           无输出
@@ -107,8 +131,9 @@ function handleClear() {
 
       <template v-else>
         <div
-          v-for="(item, idx) in visibleLines"
-          :key="`${item.containerId}-${idx}`"
+          v-for="(item, idx) in projectRows"
+          :key="`${item.containerId}-${range.start + idx}`"
+          :data-row-index="range.start + idx"
           class="console-line"
         >
           <template v-if="item.containerName"><button
@@ -116,7 +141,7 @@ function handleClear() {
             class="log-container-link"
             @click="emit('select-container', item.containerId)"
           >{{ item.containerName }}</button>: </template><template
-            v-for="(seg, si) in parseLogLineSegments(item.line, containerPortsMap.get(item.containerId))"
+            v-for="(seg, si) in item.segments"
             :key="si"
           >
             <button
@@ -129,11 +154,12 @@ function handleClear() {
             <template v-else>{{ seg.text }}</template>
           </template>
         </div>
-        <div v-if="error" class="console-line stderr">{{ error }}</div>
-        <div v-else-if="visibleLines.length === 0" style="color: var(--text-dim)">
+        <div v-if="!error && visibleLines.length === 0" style="color: var(--text-dim)">
           {{ loading ? "加载中…" : "无日志" }}
         </div>
       </template>
+      <div v-if="range.after" aria-hidden="true" :style="{ height: range.after + 'px' }" />
+      <div v-if="!consoleMode && error" class="console-line stderr">{{ error }}</div>
     </div>
 
     <div class="console-side-rail">

@@ -2,6 +2,7 @@ import { computed, onBeforeUnmount, ref, shallowRef } from "vue";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { aiTarget, chatMessages, readAiSettings, type AiSettings, type Attachment, type ToolStep, type Turn } from "../utils/ai";
 import type { McpStatus } from "../utils/mcp";
+import { batchText } from "../utils/aiStream";
 
 export function useAiChat(connection: () => McpStatus | null, changed: () => void) {
   const settings = shallowRef(readAiSettings());
@@ -11,6 +12,7 @@ export function useAiChat(connection: () => McpStatus | null, changed: () => voi
   const attachment = shallowRef<Attachment>();
   const active = shallowRef("");
   const busy = computed(() => !!active.value);
+  let flushPending: (() => void) | undefined;
 
   function reset() {
     if (busy.value) return;
@@ -32,13 +34,16 @@ export function useAiChat(connection: () => McpStatus | null, changed: () => voi
     prompt.value = "";
     attachment.value = undefined;
     const turn = turns.value.at(-1)!;
+    const batch = batchText(text => { turn.answer += text; });
+    flushPending = batch.flush;
     const output = new Channel<string | ToolStep>();
     output.onmessage = (part) => {
       if (active.value !== id || turn.stopped) return;
       if (typeof part === "string") {
-        turn.answer += part;
+        batch.push(part);
         return;
       }
+      batch.flush();
       const steps = turn.steps ??= [];
       const current = steps.find(step => step.id === part.id);
       if (current) current.phase = part.phase;
@@ -51,6 +56,8 @@ export function useAiChat(connection: () => McpStatus | null, changed: () => voi
     } catch (e) {
       if (!turn.stopped) turn.error = String(e);
     } finally {
+      batch.flush();
+      flushPending = undefined;
       for (const step of turn.steps ?? []) {
         if (step.phase === "running") step.phase = turn.stopped ? "declined" : "error";
       }
@@ -60,6 +67,7 @@ export function useAiChat(connection: () => McpStatus | null, changed: () => voi
 
   async function stop() {
     if (!active.value) return;
+    flushPending?.();
     const turn = turns.value.at(-1)!;
     turn.stopped = true;
     try {

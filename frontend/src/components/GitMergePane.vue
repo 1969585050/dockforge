@@ -3,7 +3,7 @@ import { onBeforeUnmount, onMounted, useTemplateRef, watch } from "vue";
 import { Compartment, EditorState } from "@codemirror/state";
 import { defaultKeymap, history, historyKeymap, indentWithTab, isolateHistory, undo } from "@codemirror/commands";
 import { Decoration, EditorView, keymap, lineNumbers } from "@codemirror/view";
-import { ideaDarkTheme, ideaSyntaxExtension, languageForFile } from "../utils/cmSetup";
+import { editorText, ideaDarkTheme, ideaSyntaxExtension, languageForFile } from "../utils/cmSetup";
 import type { TextRange } from "../utils/gitMerge";
 
 const props = defineProps<{
@@ -48,7 +48,7 @@ onMounted(() => {
       props.editable ? [
         history(), keymap.of([indentWithTab, ...defaultKeymap, ...historyKeymap]),
         EditorView.updateListener.of(update => {
-          if (update.docChanged) emit("edit", update.state.doc.toString());
+          if (update.docChanged) emit("edit", editorText(update.state.doc));
         }),
       ] : [EditorState.readOnly.of(true), EditorView.editable.of(false)],
     ],
@@ -57,7 +57,7 @@ onMounted(() => {
 });
 
 watch(() => props.text, value => {
-  if (!view || view.state.doc.toString() === value) return;
+  if (!view || editorText(view.state.doc) === value) return;
   view.dispatch({
     changes: { from: 0, to: view.state.doc.length, insert: value },
     annotations: isolateHistory.of("full"),

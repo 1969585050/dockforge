@@ -33,6 +33,7 @@ import {
 } from "@codemirror/view";
 import {
   createRunGutter,
+  editorText,
   ideaDarkTheme,
   ideaSyntaxExtension,
   languageForFile,
@@ -128,7 +129,7 @@ function buildEditorState(doc: string, fileName: string, disabled: boolean): Edi
         }
 
         if (update.docChanged && !syncingFromProp) {
-          emit("update:modelValue", update.state.doc.toString());
+          emit("update:modelValue", editorText(update.state.doc));
         }
       }),
     ],
@@ -159,8 +160,8 @@ watch(
   () => props.modelValue,
   (next) => {
     if (!view) return;
-    const current = view.state.doc.toString();
-    if (next === current) return;
+    const current = view.state.doc;
+    if (next === editorText(current)) return;
     syncingFromProp = true;
     view.dispatch({
       changes: { from: 0, to: current.length, insert: next },
@@ -174,7 +175,7 @@ function handleContextMenu(e: MouseEvent) {
   const hitPos = view.posAtCoords({ x: e.clientX, y: e.clientY });
   const targetPos = hitPos ?? view.state.selection.main.head;
   const lineNo = view.state.doc.lineAt(targetPos).number;
-  const serviceName = findServiceAtLine(props.fileName, view.state.doc.toString(), lineNo);
+  const serviceName = findServiceAtLine(props.fileName, editorText(view.state.doc), lineNo);
   const sel = view.state.selection.main;
   const hasSelection = Math.abs(sel.to - sel.from) > 0;
   emit("editor-context-menu", {

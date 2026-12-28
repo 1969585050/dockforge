@@ -5,6 +5,7 @@ use regex::RegexBuilder;
 use serde::{Deserialize, Serialize};
 
 use super::{ensure_initialized, run_git};
+use crate::git_sync::stream_git;
 
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -108,66 +109,63 @@ pub async fn log_page(dir: &Path, query: LogQuery) -> Result<LogPage> {
         args.push(&query.reference);
     }
 
-    // 分批读取，避免一次将整个仓库传给 WebView。游标计入未匹配的提交。
+    // 一页只启动一次 log。游标计入未匹配的提交，但不消耗下一页的首个匹配项。
+    let skip = format!("--skip={}", query.offset);
+    if pattern.is_empty() {
+        args.push("--max-count=201");
+    }
+    args.extend([skip.as_str(), "--"]);
+    if !query.path.is_empty() {
+        args.push(&query.path);
+    }
     let mut rows = Vec::new();
     let mut offset = query.offset;
-    let batch = if pattern.is_empty() { 200 } else { 1000 };
-    let limit = format!("--max-count={}", batch + 1);
-    loop {
-        let skip = format!("--skip={offset}");
-        let mut command = args.clone();
-        command.extend([&limit, &skip, "--"]);
-        if !query.path.is_empty() {
-            command.push(&query.path);
+    let mut next = None;
+    let mut fields: [String; 8] = Default::default();
+    let mut index = 0;
+    stream_git(dir, &args, 0, |bytes| {
+        let value = bytes.strip_suffix(&[0]).ok_or_else(incomplete)?;
+        fields[index].clear();
+        fields[index].push_str(&String::from_utf8_lossy(value));
+        index += 1;
+        if index < fields.len() {
+            return Ok(true);
         }
-        let output = run_git(dir, &command, None, None).await?;
-        let mut fields = output.split_terminator('\0');
-        for _ in 0..batch {
-            let Some(hash) = fields.next() else {
-                return Ok(LogPage { rows, next: None });
-            };
-            let mut field = || {
-                fields
-                    .next()
-                    .ok_or_else(|| DockForgeError::Sync("提交记录不完整".into()))
-            };
-            let (parents, author, email, date, refs, subject, body) = (
-                field()?,
-                field()?,
-                field()?,
-                field()?,
-                field()?,
-                field()?,
-                field()?,
-            );
-            if filter.is_match(subject) || filter.is_match(body) || filter.is_match(hash) {
-                if rows.len() == 200 {
-                    return Ok(LogPage {
-                        rows,
-                        next: Some(offset),
-                    });
-                }
-                rows.push(LogEntry {
-                    hash: hash.into(),
-                    parents: parents.split_whitespace().map(String::from).collect(),
-                    author: author.into(),
-                    email: email.into(),
-                    date: date.into(),
-                    refs: refs.into(),
-                    subject: subject.into(),
-                    body: body.trim_end().into(),
-                });
+        index = 0;
+        let [hash, _, _, _, _, _, subject, body] = &fields;
+        if pattern.is_empty()
+            || filter.is_match(subject)
+            || filter.is_match(body)
+            || filter.is_match(hash)
+        {
+            if rows.len() == 200 {
+                next = Some(offset);
+                return Ok(false);
             }
-            offset += 1;
-        }
-        if fields.next().is_none() {
-            return Ok(LogPage { rows, next: None });
-        }
-        if rows.len() == 200 {
-            return Ok(LogPage {
-                rows,
-                next: Some(offset),
+            let [hash, parents, author, email, date, refs, subject, mut body] =
+                std::mem::take(&mut fields);
+            body.truncate(body.trim_end().len());
+            rows.push(LogEntry {
+                hash,
+                parents: parents.split_whitespace().map(String::from).collect(),
+                author,
+                email,
+                date,
+                refs,
+                subject,
+                body,
             });
         }
+        offset += 1;
+        Ok(true)
+    })
+    .await?;
+    if index != 0 {
+        return Err(incomplete());
     }
+    Ok(LogPage { rows, next })
+}
+
+fn incomplete() -> DockForgeError {
+    DockForgeError::Sync("提交记录不完整".into())
 }

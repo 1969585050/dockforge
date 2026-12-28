@@ -2,7 +2,7 @@ import { HighlightStyle, StreamLanguage, syntaxHighlighting } from "@codemirror/
 import { yaml } from "@codemirror/lang-yaml";
 import { dockerFile } from "@codemirror/legacy-modes/mode/dockerfile";
 import { properties } from "@codemirror/legacy-modes/mode/properties";
-import type { Extension } from "@codemirror/state";
+import type { Extension, Text } from "@codemirror/state";
 import { EditorView, GutterMarker, gutter } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import {
@@ -217,11 +217,36 @@ class RunArrowMarker extends GutterMarker {
   }
 }
 
+// CodeMirror 的 Text 不可变，同一版本的行号栏和 v-model 可以共用一份字符串。
+const documentText = new WeakMap<Text, string>();
+export function editorText(doc: Text) {
+  let value = documentText.get(doc);
+  if (value === undefined) {
+    value = doc.toString();
+    documentText.set(doc, value);
+  }
+  return value;
+}
+
+export function gutterActionsFor(fileName: string) {
+  const runnable = isComposeFile(fileName) || isDockerfile(fileName);
+  let previous: Text | undefined;
+  let actions = new Map<number, GutterAction>();
+  return (doc: Text) => {
+    if (runnable && previous !== doc) {
+      actions = extractGutterActions(fileName, editorText(doc));
+      previous = doc;
+    }
+    return actions;
+  };
+}
+
 export function createRunGutter(fileName: string, callbacks: RunGutterCallbacks): Extension {
+  const getActions = gutterActionsFor(fileName);
   return gutter({
     class: "cm-dockforge-run-gutter",
     lineMarker(view, line) {
-      const actions = extractGutterActions(fileName, view.state.doc.toString());
+      const actions = getActions(view.state.doc);
       const lineNo = view.state.doc.lineAt(line.from).number;
       const action = actions.get(lineNo);
       return action ? new RunArrowMarker(action, callbacks) : null;

@@ -10,27 +10,33 @@ type FileRow = ProjectRow & { compose: boolean };
 const preference = "dockforge.projectView";
 
 export async function projectFiles(stacks: StackSummary[], cancelled: () => boolean) {
-  const rows: FileRow[] = [];
-  const errors: string[] = [];
-  for (const stack of stacks) {
-    const folders = [""];
-    for (const folder of folders) {
-      if (cancelled()) return { rows: [], errors: [] };
-      try {
-        for (const entry of await api.listStackEntries(stack.name, folder)) {
-          const path = folder ? folder + "/" + entry.name : entry.name;
-          if (entry.isDirectory) folders.push(path);
-          else rows.push({
-            entry, stack, path, key: stack.name + "/" + path, depth: 0,
-            compose: isComposeFile(entry.name) || stack.composeFiles.includes(path),
-          });
-        }
-      } catch (err) {
-        errors.push([stack.name, folder].filter(Boolean).join("/") + " · " + String(err));
+  const projects = stacks.map(stack => ({ stack, rows: [] as FileRow[], errors: [] as string[] }));
+  const queue = projects.map(project => ({ project, folder: "" }));
+  for (let i = 0; i < queue.length;) {
+    if (cancelled()) return { rows: [], errors: [] };
+    const batch = queue.slice(i, i + 32);
+    i += batch.length;
+    const results = await Promise.allSettled(batch.map(({ project, folder }) =>
+      api.listStackEntries(project.stack.name, folder)));
+    if (cancelled()) return { rows: [], errors: [] };
+    results.forEach((result, index) => {
+      const { project, folder } = batch[index];
+      const { rows, stack, errors } = project;
+      if (result.status === "rejected") {
+        errors.push([stack.name, folder].filter(Boolean).join("/") + " · " + String(result.reason));
+        return;
       }
-    }
+      for (const entry of result.value) {
+        const path = folder ? folder + "/" + entry.name : entry.name;
+        if (entry.isDirectory) queue.push({ project, folder: path });
+        else rows.push({
+          entry, stack, path, key: stack.name + "/" + path, depth: 0,
+          compose: isComposeFile(entry.name) || stack.composeFiles.includes(path),
+        });
+      }
+    });
   }
-  return { rows, errors };
+  return { rows: projects.flatMap(p => p.rows), errors: projects.flatMap(p => p.errors) };
 }
 
 export function useProjectFiles(stacks: () => StackSummary[]) {

@@ -74,9 +74,11 @@ import {
 } from "./utils/contextMenu";
 import ProjectPath from "./components/ProjectPath.vue";
 import { defaultLayoutConfig, nextSidebar, type Sidebar } from "./utils/layout";
+import { refreshQueue } from "./utils/refresh";
+import { appendTaskLogs } from "./utils/consoleFormat";
 
-const stacks = ref<StackSummary[]>([]);
-const overview = ref<DockerOverview>({
+const stacks = shallowRef<StackSummary[]>([]);
+const overview = shallowRef<DockerOverview>({
   connected: false,
   containers: [],
   images: [],
@@ -91,7 +93,7 @@ const serviceTabs = useTemplateRef<InstanceType<typeof ServiceTabs>>("serviceTab
 const refreshing = ref(false);
 const taskRunning = ref(false);
 const activeTaskTitle = ref("");
-const logs = ref<TaskLogEvent[]>([]);
+const logs = shallowRef<TaskLogEvent[]>([]);
 const consoleActiveTab = ref<ServiceTab>("logs");
 const containerBusy = ref(false);
 
@@ -201,6 +203,12 @@ const viewTabs = ref<DockerView[]>([]);
 const activeView = shallowRef<DockerView | null>(null);
 const networkTopology = useTemplateRef<InstanceType<typeof NetworkTopology>>("networkTopology");
 const showingDiff = computed(() => showCommit.value && !!previewPath.value);
+function viewOverview(view: DockerView) {
+  return computed<DockerOverview>(previous =>
+    !showingDiff.value && activeView.value === view ? overview.value : previous ?? overview.value);
+}
+const networkOverview = viewOverview("networks");
+const imageOverview = viewOverview("images");
 
 function openDockerView(view: DockerView) {
   previewPath.value = "";
@@ -266,10 +274,18 @@ function toggleBottom(history: boolean) {
   openBottom(history);
 }
 
+// Git、MCP 和定时刷新共用读队列，后发请求不能抢先覆盖项目列表。
+let stackReads = Promise.resolve();
+function readStacks(poll: boolean) {
+  const read = stackReads.then(() => api.refreshStacks(poll));
+  stackReads = read.then(next => { if (next) stacks.value = next; }, () => {});
+  return read;
+}
+
 async function reloadProjectFiles(change?: McpProjectChange) {
   if (!change) previewPath.value = "";
-  const next = await api.listStacks();
-  stacks.value = next;
+  const next = await readStacks(false);
+  if (!next) return;
   void projectTree.value?.refresh();
   if (change && selectedStackName.value && change.project !== selectedStackName.value) return;
   if (stackWorkspaceRef.value?.isDirty) return;
@@ -345,26 +361,34 @@ async function refreshWorkspace() {
   await projectTree.value?.refresh();
 }
 
-async function refreshAll(includeGit = true) {
+async function refreshProjects(poll: boolean, refreshTree: boolean) {
+  const next = await readStacks(poll);
+  if (!next) return;
+  if (refreshTree) await projectTree.value?.refresh();
+  if (next === stacks.value && !selectedStackName.value && next.length) {
+    await handleSelectStack(next[0].name);
+  }
+}
+
+const refresh = refreshQueue(async mode => {
   if (!isTauriRuntime()) return;
-  const gitRefresh = includeGit ? refreshGit() : undefined;
   refreshing.value = true;
   try {
-    const [nextStacks, nextOverview] = await Promise.all([
-      api.listStacks(),
-      api.getDockerOverview(),
+    const results = await Promise.allSettled([
+      api.getDockerOverview(mode === "poll").then(value => { overview.value = value; }),
+      mode !== "docker" && refreshProjects(mode === "poll", mode === "all"),
+      mode === "all" && refreshGit(),
     ]);
-    stacks.value = nextStacks;
-    if (includeGit) await Promise.all([projectTree.value?.refresh(), gitRefresh]);
-    overview.value = nextOverview;
-    if (!selectedStackName.value && nextStacks.length > 0) {
-      await handleSelectStack(nextStacks[0].name);
+    for (const result of results) {
+      if (result.status === "rejected") notify({ kind: "error", text: String(result.reason) });
     }
-  } catch (err) {
-    notify({ kind: "error", text: String(err) });
   } finally {
     refreshing.value = false;
   }
+});
+
+function refreshAll(includeGit = true) {
+  return refresh(includeGit ? "all" : "projects");
 }
 
 async function refreshSelectedStack() {
@@ -417,7 +441,7 @@ async function runContainerAction(container: ContainerInfo, action: Exclude<Cont
     await api.containerAction(container.id, action);
     const label = { start: "启动", stop: "停止", restart: "重启" }[action];
     notify({ kind: "success", text: `已${label} ${container.name}` });
-    await refreshAll(false);
+    await refresh("docker");
   } catch (err) {
     notify({ kind: "error", text: String(err) });
   } finally {
@@ -545,7 +569,7 @@ async function handlePrune() {
       kind: "success",
       text: `已清理：容器 ${report.containersDeleted} / 镜像 ${report.imagesDeleted} / 卷 ${report.volumesDeleted} / 网络 ${report.networksDeleted}（释放 ${formatBytes(report.spaceReclaimed)}）`,
     });
-    await refreshAll();
+    await refresh("docker");
   } catch (err) {
     notify({ kind: "error", text: String(err) });
   }
@@ -1063,7 +1087,7 @@ async function handleContextMenuSelect(itemId: string) {
             if (serviceSelected.value?.kind === "container" && serviceSelected.value.id === container.id) {
               serviceSelected.value = null;
             }
-            await refreshAll();
+            await refresh("docker");
           },
         };
       }
@@ -1087,7 +1111,7 @@ async function handleContextMenuSelect(itemId: string) {
           if (serviceSelected.value?.kind === "image" && serviceSelected.value.id === target.image.id) {
             serviceSelected.value = null;
           }
-          await refreshAll();
+          await refresh("docker");
         },
       };
     }
@@ -1108,7 +1132,7 @@ async function handleContextMenuSelect(itemId: string) {
           if (serviceSelected.value?.kind === "volume" && serviceSelected.value.name === name) {
             serviceSelected.value = null;
           }
-          await refreshAll();
+          await refresh("docker");
         },
       };
     }
@@ -1129,7 +1153,7 @@ async function handleContextMenuSelect(itemId: string) {
           if (serviceSelected.value?.kind === "network" && serviceSelected.value.id === id) {
             serviceSelected.value = null;
           }
-          await refreshAll();
+          await refresh("docker");
         },
       };
     }
@@ -1139,7 +1163,7 @@ async function handleContextMenuSelect(itemId: string) {
 function setPolling(seconds: number) {
   if (pollTimer) window.clearInterval(pollTimer);
   pollTimer = window.setInterval(() => {
-    if (!taskRunning.value) void refreshAll(false);
+    if (!taskRunning.value) void refresh("poll");
   }, Math.min(300, Math.max(3, seconds || 10)) * 1000);
 }
 
@@ -1246,25 +1270,19 @@ onMounted(async () => {
     void refreshGit();
     void reloadProjectFiles(change).catch((e) => notify({ kind: "error", text: String(e) }));
   });
-  unlistenLog = await api.onTaskLog((evt) => {
-    logs.value.push(evt);
-    if (logs.value.length > 2000) {
-      logs.value.splice(0, logs.value.length - 2000);
-    }
+  unlistenLog = await api.onTaskLogs((batch) => {
+    logs.value = appendTaskLogs(logs.value, batch);
   });
   unlistenDone = await api.onTaskDone((evt) => {
     taskRunning.value = false;
     activeTaskTitle.value = evt.title;
-    logs.value.push({
+    logs.value = appendTaskLogs(logs.value, [{
       taskId: evt.taskId,
       title: evt.title,
       stream: "system",
       line: `${evt.success ? "✓" : "✗"} ${evt.title} · ${evt.message}`,
       timestamp: new Date().toISOString(),
-    });
-    if (logs.value.length > 2000) {
-      logs.value.splice(0, logs.value.length - 2000);
-    }
+    }]);
     notify({
       kind: evt.success ? "success" : "error",
       text: `${evt.title}: ${evt.message}`,
@@ -1477,10 +1495,10 @@ onBeforeUnmount(() => {
           </div>
         </section>
         <NetworkTopology v-if="viewTabs.includes('networks')" v-show="!showingDiff && activeView === 'networks'"
-          ref="networkTopology" :overview="overview" :refreshing="refreshing"
-          @refresh="refreshAll(false)" @inspect="inspectResource" />
+          ref="networkTopology" :overview="networkOverview" :refreshing="activeView === 'networks' && refreshing"
+          @refresh="refresh('docker')" @inspect="inspectResource" />
         <ImageLibrary v-if="viewTabs.includes('images')" v-show="!showingDiff && activeView === 'images'"
-          :overview="overview" :refreshing="refreshing" @refresh="refreshAll(false)" @inspect="inspectResource" @notify="notify" />
+          :overview="imageOverview" :refreshing="activeView === 'images' && refreshing" @refresh="refresh('docker')" @inspect="inspectResource" @notify="notify" />
       </div>
 
       <div

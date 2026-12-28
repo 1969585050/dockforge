@@ -992,6 +992,7 @@ body.resizing-row * {
 
 .console-body {
   flex: 1;
+  overflow-anchor: none;
   min-height: 0;
   margin: 0;
   overflow: auto;
@@ -1000,6 +1001,11 @@ body.resizing-row * {
   font-size: 13px;
   line-height: 1.6;
   padding: 8px 12px;
+}
+
+.console-body.fixed-lines .console-line {
+  height: 21px;
+  line-height: 21px;
 }
 
 .console-body.wrap-lines .console-line {

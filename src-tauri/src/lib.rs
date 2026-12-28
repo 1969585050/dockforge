@@ -1,6 +1,7 @@
 mod ai;
 pub mod commands;
 mod mcp;
+mod snapshots;
 mod update;
 
 use std::path::PathBuf;
@@ -79,6 +80,9 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(update::Pending::default())
+        .manage(snapshots::DockerSnapshots::default())
+        .manage(snapshots::LibraryState::default())
+        .manage(commands::GitReads::default())
         .manage(state)
         .manage(ai::AiState::default())
         .manage(mcp::McpState::default())
@@ -107,6 +111,7 @@ pub fn run() {
             commands::list_stacks,
             commands::get_stack,
             commands::list_stack_entries,
+            commands::list_stack_folders,
             commands::create_stack_entry,
             commands::read_stack_file,
             commands::save_stack_file,
@@ -141,6 +146,8 @@ pub fn run() {
             commands::git_ignore_plan,
             commands::git_history,
             commands::git_log,
+            commands::cancel_git_read,
+            commands::git_diff_stream,
             commands::git_diff,
             commands::git_push_preview,
             commands::git_push_files,

@@ -1,46 +1,19 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { Copy } from "lucide-vue-next";
+import { createReplyParser } from "../utils/aiStream";
 
 const props = defineProps<{ answer: string }>();
 const emit = defineEmits<{ copy: [text: string] }>();
 
-// Render model output as text nodes, including while a fenced block is still streaming.
-const blocks = computed(() => {
-  const result: { language?: string; text: string }[] = [];
-  let language: string | undefined;
-  let lines: string[] = [];
-  function flush() {
-    if (lines.length) result.push({ language, text: lines.join("\n") });
-    lines = [];
-  }
-  for (const line of props.answer.split(/\r?\n/)) {
-    const fence = line.match(/^\s*\x60{3}([^\s\x60]*)\s*$/);
-    if (fence) {
-      flush();
-      language = language === undefined ? fence[1] || "code" : undefined;
-    } else {
-      lines.push(line);
-    }
-  }
-  flush();
-  return result;
-});
-
-function inline(text: string) {
-  return text.split(/(\x60[^\x60\n]+\x60|\*\*[^*\n]+\*\*|^#{1,5}\s+.+$)/gm).map((part) => {
-    if (/^\x60.+\x60$/.test(part)) return { tag: "code", text: part.slice(1, -1) };
-    if (/^\*\*.+\*\*$/.test(part)) return { tag: "strong", text: part.slice(2, -2) };
-    if (/^#{1,5}\s+/.test(part)) return { tag: "strong", text: part.replace(/^#+\s+/, "") };
-    return { tag: "span", text: part };
-  });
-}
+const parse = createReplyParser();
+const blocks = computed(() => parse(props.answer));
 </script>
 
 <template>
   <div class="ai-reply">
-    <template v-for="(block, i) in blocks" :key="i">
-      <div v-if="block.language" class="snippet">
+    <div v-for="(block, i) in blocks" :key="i" v-memo="[block]" :class="block.language ? 'snippet' : 'prose'">
+      <template v-if="block.language">
         <div class="language">
           {{ block.language }}
           <button class="btn-ghost btn-icon" title="复制代码" aria-label="复制代码" @click="emit('copy', block.text)">
@@ -48,11 +21,11 @@ function inline(text: string) {
           </button>
         </div>
         <pre>{{ block.text }}</pre>
-      </div>
-      <div v-else class="prose"><component
-        :is="part.tag" v-for="(part, j) in inline(block.text)" :key="j"
-      >{{ part.text }}</component></div>
-    </template>
+      </template>
+      <template v-else><component
+        :is="part.tag" v-for="(part, j) in block.parts" :key="j"
+      >{{ part.text }}</component></template>
+    </div>
   </div>
 </template>
 

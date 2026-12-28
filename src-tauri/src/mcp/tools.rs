@@ -62,6 +62,16 @@ pub(super) fn check_name(value: &str) -> Result<()> {
 }
 
 impl McpTools {
+    async fn read_library(
+        &self,
+        read: impl FnOnce(&Self) -> Result<Value> + Send + 'static,
+    ) -> Result<Value> {
+        let tools = self.clone();
+        tokio::task::spawn_blocking(move || read(&tools))
+            .await
+            .map_err(std::io::Error::other)?
+    }
+
     pub(super) fn project_dir(&self, project: &str) -> Result<PathBuf> {
         let dir = self.library.resolve_stack_dir(project)?;
         let real = dir.canonicalize()?;
@@ -82,15 +92,15 @@ impl McpTools {
     #[tool(annotations(read_only_hint = true))]
     async fn list_projects(&self) -> CallToolResult {
         reply(
-            async {
-                let mut projects = if self.library.root().try_exists()? {
-                    self.library.list_stacks()?
+            self.read_library(|tools| {
+                let mut projects = if tools.library.root().try_exists()? {
+                    tools.library.list_stacks()?
                 } else {
                     Vec::new()
                 };
-                projects.retain(|p| self.project_dir(&p.name).is_ok());
+                projects.retain(|p| tools.project_dir(&p.name).is_ok());
                 Ok(json!({ "projects": projects }))
-            },
+            }),
             10,
         )
         .await
@@ -100,10 +110,10 @@ impl McpTools {
     #[tool(annotations(read_only_hint = true))]
     async fn get_project(&self, Parameters(input): Parameters<Project>) -> CallToolResult {
         reply(
-            async {
-                self.project_dir(&input.project)?;
-                Ok(json!(self.library.get_stack(&input.project)?))
-            },
+            self.read_library(move |tools| {
+                tools.project_dir(&input.project)?;
+                Ok(json!(tools.library.get_stack(&input.project)?))
+            }),
             10,
         )
         .await

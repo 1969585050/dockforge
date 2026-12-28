@@ -21,6 +21,7 @@ dockforge-core.workspace = true
 dockforge-docker.workspace = true
 dockforge-sync.workspace = true
 hex.workspace = true
+notify = "8"
 reqwest = { workspace = true, features = ["json"] }
 rmcp = { version = "3.17", default-features = false, features = ["macros", "transport-streamable-http-server"] }
 serde.workspace = true

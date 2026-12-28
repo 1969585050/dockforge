@@ -5,6 +5,7 @@ import {
   Folder, FolderClosed, FolderPlus, Search, X,
 } from "lucide-vue-next";
 import { useProjectTree, type ProjectRow } from "../composables/useProjectTree";
+import { useRowWindow } from "../composables/useRowWindow";
 import { projectViews, useProjectFiles, type ProjectView } from "../composables/useProjectFiles";
 import type { EntryLocation, SidebarSectionsState, StackSummary } from "../types/dockforge";
 import { entryParent, type ContextMenuTarget } from "../utils/contextMenu";
@@ -43,13 +44,15 @@ const search = useTemplateRef<HTMLInputElement>("search");
 const searching = shallowRef(false);
 const query = shallowRef("");
 const activeKey = computed(() => props.selectedStack + "/" + props.activeFile);
+const fileKeys = computed(() => files.value.map(row => row.key.toLowerCase()));
+const treeKeys = computed(() => rows.value.map(row => row.key.toLowerCase()));
 const visible = computed<ProjectRow[]>(() => {
   const q = query.value.trim().toLowerCase();
-  if (flat.value) return q ? files.value.filter(row => row.key.toLowerCase().includes(q)) : files.value;
+  if (flat.value) return q ? files.value.filter((_, i) => fileKeys.value[i].includes(q)) : files.value;
   if (!q) return rows.value;
   const keys = new Set<string>();
-  for (const row of rows.value) {
-    if (!row.key.toLowerCase().includes(q) && (row.entry ||
+  for (const [i, row] of rows.value.entries()) {
+    if (!treeKeys.value[i].includes(q) && (row.entry ||
         ![row.stack.path, row.stack.workingDir, ...row.stack.composeFiles].some(p => p?.toLowerCase().includes(q)))) continue;
     keys.add(row.key);
     for (let i = row.key.indexOf("/", row.stack.name.length + 1); i >= 0; i = row.key.indexOf("/", i + 1)) {
@@ -59,6 +62,9 @@ const visible = computed<ProjectRow[]>(() => {
   }
   return rows.value.filter(row => keys.has(row.key));
 });
+const rowHeight = computed(() => !flat.value && [...folders.values()].some(folder => folder.error) ? 0 : 25);
+const { range, reveal: revealRow } = useRowWindow(tree, () => visible.value.length, () => rowHeight.value);
+const displayed = computed(() => visible.value.slice(range.value.start, range.value.end));
 
 async function toggleSearch() {
   searching.value = !searching.value;
@@ -73,9 +79,16 @@ async function locate(stackName: string, path: string, directory = false) {
   sections.value.stacks = true;
   if (flat.value) selected.value = stackName + "/" + path;
   else await reveal(stackName, path, directory);
+  await revealSelected();
+}
+
+async function revealSelected() {
+  await nextTick();
+  revealRow(visible.value.findIndex(row => row.key === selected.value));
   await nextTick();
   tree.value?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "start" });
 }
+watch(loading, pending => { if (!pending && flat.value) void revealSelected(); });
 
 watch([() => props.selectedStack, () => props.activeFile, view], ([stack, file], old) => {
   if (flat.value && folders.size) collapseAll();
@@ -153,9 +166,11 @@ defineExpose({ refresh, locate });
       </template>
     </div>
     <div ref="tree" role="tree" aria-label="项目文件" class="project-scroll">
-      <div class="project-list" :class="{ flat }">
-        <template v-for="row in visible" :key="row.key">
+      <div class="project-list" :class="{ flat }"
+        :style="{ paddingTop: range.before + 'px', paddingBottom: range.after + 'px' }">
+        <template v-for="(row, i) in displayed" :key="row.key">
           <button class="project-node" role="treeitem" :aria-level="row.depth + 1"
+            :aria-posinset="flat ? range.start + i + 1 : undefined" :aria-setsize="flat ? visible.length : undefined"
             :aria-expanded="row.expanded" :aria-selected="row.key === selected"
             :title="row.entry ? row.key : row.stack.path + (row.stack.workingDir ? '\n运行目录　' + row.stack.workingDir : '')"
             :style="{ paddingLeft: 4 + 19 * row.depth + 'px' }"
@@ -205,7 +220,7 @@ defineExpose({ refresh, locate });
 .file-origin, .root-path { min-width: 0; color: var(--text-muted); font-size: 12px; margin-left: 1px; text-align: left; overflow: hidden; text-overflow: ellipsis; }
 .project-node:has(.file-origin) .file-icon { margin-left: 1px; }
 .btn-icon { flex-shrink: 0; }
-.project-scroll { flex: 1; overflow: auto; padding: 6px 8px 10px; }
+.project-scroll { flex: 1; overflow: auto; overflow-anchor: none; padding: 6px 8px 10px; }
 .project-list { width: max-content; min-width: 100%; }
 .project-node { display: flex; justify-content: flex-start; width: 100%; height: 25px; padding: 0 6px; gap: 5px; border: 0; border-radius: 4px; background: transparent; color: #dfe1e5; }
 .project-node:hover { background: var(--bg-hover); }

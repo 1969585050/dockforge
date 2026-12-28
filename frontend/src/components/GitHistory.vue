@@ -57,12 +57,15 @@ function select(row: GitLogEntry, event: MouseEvent | KeyboardEvent) {
 }
 
 let request = 0;
+let pending: AbortController | undefined;
 async function read(offset = 0) {
+  pending?.abort();
+  pending = new AbortController();
   const id = ++request;
   loading.value = true;
   error.value = "";
   try {
-    const result = await api.gitLog(query.value, offset);
+    const result = await api.gitLog(query.value, offset, pending.signal);
     if (id !== request) return;
     list.value = offset ? [...list.value, ...result.rows] : result.rows;
     next.value = result.next;
@@ -92,7 +95,7 @@ watch([query, () => props.repo], ([current], old, cleanup) => {
   loading.value = true;
   const delay = changed && (current.text || current.path || current.author) ? 220 : 0;
   const timer = window.setTimeout(() => read(), delay);
-  cleanup(() => { ++request; window.clearTimeout(timer); });
+  cleanup(() => { ++request; pending?.abort(); window.clearTimeout(timer); });
 }, { immediate: true });
 
 function clear() {

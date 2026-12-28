@@ -7,6 +7,7 @@ use dockforge_core::{
     ensure_library_gitignore, AuthMode, DockForgeError, GitProvider, Result, SecretStore,
     SyncConfig, SyncStatus,
 };
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
 
 use crate::provider::{build_basic_auth_header, default_username_for_provider};
@@ -452,15 +453,16 @@ pub(crate) async fn run_git(
     extra_env: Option<&[(&str, &str)]>,
 ) -> Result<String> {
     let bytes = run_git_bytes(cwd, args, auth_header, extra_env).await?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    Ok(String::from_utf8(bytes)
+        .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned()))
 }
 
-pub(crate) async fn run_git_bytes(
+fn git_command(
     cwd: &Path,
     args: &[&str],
     auth_header: Option<&str>,
     extra_env: Option<&[(&str, &str)]>,
-) -> Result<Vec<u8>> {
+) -> Command {
     let mut cmd = Command::new("git");
     cmd.kill_on_drop(true).env("GIT_TERMINAL_PROMPT", "0");
     if let Some(envs) = extra_env {
@@ -478,8 +480,68 @@ pub(crate) async fn run_git_bytes(
         .stdin(Stdio::null());
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
 
-    let output = cmd
+// 按 NUL 字段或换行逐条消费，保留分隔符。分页满足后停止只读子进程。
+// 同时排空 stderr，防止大量警告堵住 stdout。取消 future 时由 kill_on_drop 收尾。
+pub(crate) async fn stream_git(
+    cwd: &Path,
+    args: &[&str],
+    delimiter: u8,
+    mut consume: impl FnMut(&[u8]) -> Result<bool>,
+) -> Result<()> {
+    let mut child = git_command(cwd, args, None, None)
+        .spawn()
+        .map_err(|e| DockForgeError::Sync(format!("执行 git 失败: {e}")))?;
+    let mut stdout = BufReader::with_capacity(65536, child.stdout.take().expect("piped stdout"));
+    let mut stderr = child.stderr.take().expect("piped stderr");
+    let read = async {
+        let mut record = Vec::new();
+        loop {
+            record.clear();
+            if stdout.read_until(delimiter, &mut record).await? == 0 {
+                return Ok::<_, DockForgeError>(Some(child.wait().await?));
+            }
+            if !consume(&record)? {
+                // 短页可能在消费最后一条记录前已自然退出，Windows 此时无法再终止进程。
+                if let Some(status) = child.try_wait()? {
+                    return Ok(Some(status));
+                }
+                if let Err(err) = child.kill().await {
+                    if let Some(status) = child.try_wait()? {
+                        return Ok(Some(status));
+                    }
+                    return Err(err.into());
+                }
+                return Ok(None);
+            }
+        }
+    };
+    let drain = async {
+        let mut errors = Vec::new();
+        (&mut stderr).take(65536).read_to_end(&mut errors).await?;
+        tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await?;
+        Ok::<_, DockForgeError>(errors)
+    };
+    let (status, errors) = tokio::try_join!(read, drain)?;
+    if status.is_some_and(|exit| !exit.success()) {
+        return Err(DockForgeError::Sync(format!(
+            "git {} 失败: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&errors).trim()
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) async fn run_git_bytes(
+    cwd: &Path,
+    args: &[&str],
+    auth_header: Option<&str>,
+    extra_env: Option<&[(&str, &str)]>,
+) -> Result<Vec<u8>> {
+    let output = git_command(cwd, args, auth_header, extra_env)
         .output()
         .await
         .map_err(|e| DockForgeError::Sync(format!("执行 git 失败: {e}")))?;

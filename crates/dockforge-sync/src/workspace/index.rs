@@ -1,11 +1,23 @@
+use std::collections::HashMap;
 use std::path::Path;
 
 use dockforge_core::{library::is_sensitive_filename, DockForgeError, Result};
 use serde::Deserialize;
 
 use super::{
-    checked_change, ignore::project_path, run_git, validate_hash, working_tree, WorkingTree,
+    checked_change, ignore::project_path, read_tree, run_git, validate_hash, Change, WorkingTree,
 };
+
+type Changes<'a> = HashMap<&'a str, &'a Change>;
+
+fn index_changes(tree: &WorkingTree) -> Changes<'_> {
+    // 倒序收集，重复路径沿用原来的首次匹配语义。
+    tree.changes
+        .iter()
+        .rev()
+        .map(|f| (f.path.as_str(), f))
+        .collect()
+}
 
 fn validate_file(dir: &Path, path: &str) -> Result<()> {
     if is_sensitive_filename(path.rsplit('/').next().unwrap_or_default())
@@ -22,10 +34,11 @@ pub(super) async fn track(dir: &Path, paths: &[String]) -> Result<()> {
     if paths.is_empty() {
         return Err(DockForgeError::InvalidInput("请选择要跟踪的文件".into()));
     }
-    let tree = working_tree(dir).await?;
+    let tree = read_tree(dir, false, None).await?;
+    let changes = index_changes(&tree);
     let mut args = vec!["--literal-pathspecs", "add", "--"];
     for path in paths {
-        let change = checked_change(&tree, path, false)?;
+        let change = checked_change(changes.get(path.as_str()).copied(), false)?;
         if change.status != "?" && !change.untracking {
             return Err(DockForgeError::InvalidInput(format!("{path} 已在跟踪中")));
         }
@@ -40,7 +53,7 @@ pub(super) async fn untrack(dir: &Path, path: &str) -> Result<()> {
     if !project_path(dir, path)?.is_file() {
         return Err(DockForgeError::InvalidInput("请选择单个文件".into()));
     }
-    let tree = working_tree(dir).await?;
+    let tree = read_tree(dir, false, None).await?;
     if tree.has_conflicts {
         return Err(DockForgeError::InvalidInput("请先解决冲突".into()));
     }
@@ -81,8 +94,8 @@ pub struct SelectedFile {
 
 impl SelectedFile {
     // 提交和回滚都依据用户勾选时看到的状态，不能把修改误当成删除。
-    fn verify(&self, tree: &WorkingTree, allow_sensitive: bool) -> Result<()> {
-        let current = checked_change(tree, &self.path, allow_sensitive)?;
+    fn verify(&self, changes: &Changes<'_>, allow_sensitive: bool) -> Result<()> {
+        let current = checked_change(changes.get(self.path.as_str()).copied(), allow_sensitive)?;
         if current.status != self.status || current.untracking != self.untracking {
             return Err(DockForgeError::InvalidInput(format!(
                 "{} 状态已变化，请刷新后重新选择",
@@ -94,7 +107,7 @@ impl SelectedFile {
 }
 
 pub(super) async fn rollback(dir: &Path, head: Option<&str>, files: &[SelectedFile]) -> Result<()> {
-    let tree = working_tree(dir).await?;
+    let tree = read_tree(dir, false, None).await?;
     if files.is_empty() || tree.has_conflicts || head != tree.head.as_deref() {
         return Err(DockForgeError::InvalidInput(
             "请刷新并重新选择要回滚的文件".into(),
@@ -102,8 +115,9 @@ pub(super) async fn rollback(dir: &Path, head: Option<&str>, files: &[SelectedFi
     }
     let mut index_only = Vec::new();
     let mut restore = Vec::new();
+    let changes = index_changes(&tree);
     for file in files {
-        file.verify(&tree, file.untracking || file.status.starts_with('A'))?;
+        file.verify(&changes, file.untracking || file.status.starts_with('A'))?;
         if file.status == "?" {
             return Err(DockForgeError::InvalidInput("未跟踪文件不能回滚".into()));
         }
@@ -140,7 +154,7 @@ pub(super) async fn commit(
     message: &str,
     amend: Option<&str>,
 ) -> Result<()> {
-    let tree = working_tree(dir).await?;
+    let tree = read_tree(dir, false, None).await?;
     if (files.is_empty() && amend.is_none()) || message.is_empty() || tree.has_conflicts {
         return Err(DockForgeError::InvalidInput(
             "请选择文件、填写提交信息并解决所有冲突".into(),
@@ -158,8 +172,9 @@ pub(super) async fn commit(
     command.extend(["-m", message]);
     let mut regular = Vec::new();
     let mut untracked = Vec::new();
+    let changes = index_changes(&tree);
     for file in files {
-        file.verify(&tree, file.confirmed && file.status != "?")?;
+        file.verify(&changes, file.confirmed && file.status != "?")?;
         if file.status == "AD" {
             return Err(DockForgeError::InvalidInput(
                 "新增文件已从磁盘删除，请先回滚暂存".into(),
@@ -233,7 +248,7 @@ pub(super) async fn reset(
 ) -> Result<()> {
     validate_hash(head)?;
     validate_hash(commit)?;
-    let tree = working_tree(dir).await?;
+    let tree = read_tree(dir, false, None).await?;
     if tree.branch.as_deref() != Some(branch) || tree.head.as_deref() != Some(head) {
         return Err(DockForgeError::InvalidInput(
             "当前分支或最新提交已变化，请刷新 Git 日志".into(),
