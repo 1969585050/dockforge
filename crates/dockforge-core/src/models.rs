@@ -142,6 +142,8 @@ pub struct PortMapping {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContainerMount {
+    #[serde(default)]
+    pub kind: String,
     pub source: String,
     pub destination: String,
     pub writable: Option<bool>,
@@ -149,8 +151,21 @@ pub struct ContainerMount {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ContainerNetwork {
+    #[serde(default)]
+    pub id: String,
+    pub name: String,
+    pub addresses: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ContainerInfo {
     pub id: String,
+    #[serde(default)]
+    pub image_id: String,
+    #[serde(default)]
+    pub networks: Vec<ContainerNetwork>,
     pub short_id: String,
     pub name: String,
     pub image: String,
@@ -199,6 +214,10 @@ pub struct NetworkInfo {
     pub driver: String,
     pub scope: String,
     pub internal: bool,
+    #[serde(default)]
+    pub subnets: Vec<String>,
+    #[serde(default)]
+    pub gateways: Vec<String>,
     pub compose_project: Option<String>,
 }
 

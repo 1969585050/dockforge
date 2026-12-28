@@ -105,6 +105,7 @@ export interface ContainerInfo {
   shortId: string;
   name: string;
   image: string;
+  imageId?: string;
   state: string;
   status: string;
   health?: string;
@@ -112,7 +113,8 @@ export interface ContainerInfo {
   composeService?: string;
   composeWorkingDir?: string;
   composeConfigFiles?: string[];
-  mounts?: { source: string; destination: string; writable: boolean | null }[];
+  mounts?: { kind?: string; source: string; destination: string; writable: boolean | null }[];
+  networks?: { id?: string; name: string; addresses: string[] }[];
   ports: PortMapping[];
   created: number;
 }
@@ -141,6 +143,8 @@ export interface NetworkInfo {
   driver: string;
   scope: string;
   internal: boolean;
+  subnets?: string[];
+  gateways?: string[];
   composeProject?: string;
 }
 
@@ -312,13 +316,14 @@ export type GitAction =
   | { kind: "rollback"; head: string | null; files: GitChange[] }
   | { kind: "reset"; branch: string; head: string; commit: string; mode: GitResetMode }
   | { kind: "squash"; branch: string; head: string; commits: string[]; message: string }
-  | { kind: "fetch" | "pull"; remote: string }
+  | { kind: "fetch"; remote: string; background?: boolean }
+  | { kind: "pull"; remote: string }
   | { kind: "push"; target: GitPushPreview["target"]; tags: "none" | "all" | "follow"; confirmed?: boolean }
   | { kind: "remote"; name: string; url: string; previous?: string }
   | { kind: "removeRemote"; name: string }
   | { kind: "checkout"; revision: string }
   | { kind: "worktree"; branch: string; head: string; directory: string }
-  | { kind: "switch"; branch: string; create: boolean; tracking?: string }
+  | { kind: "switch"; branch: string; create: boolean; tracking?: string; start?: string }
   | { kind: "commit"; files: (GitChange & { confirmed?: boolean })[]; message: string; amend?: string };
 
 export interface TaskLogEvent {
@@ -356,6 +361,9 @@ export type SelectedItem =
   | { kind: "volume"; name: string }
   | { kind: "network"; id: string }
   | null;
+
+export const dockerViews = { networks: "网络拓扑", images: "全部镜像" } as const;
+export type DockerView = keyof typeof dockerViews;
 
 export type ServiceTab = "logs" | "dashboard" | "inspect" | "console";
 

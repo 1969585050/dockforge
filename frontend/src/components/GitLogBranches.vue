@@ -11,7 +11,7 @@ import ContextMenu from "./ContextMenu.vue";
 const props = defineProps<{ groups: RefGroup[]; repo: GitOverview; disabled: boolean }>();
 const reference = defineModel<string>({ required: true });
 const emit = defineEmits<{
-  hide: []; branch: []; remotes: []; checkout: [item: LogRef];
+  hide: []; branch: [from?: LogRef]; remotes: []; checkout: [item: LogRef];
   integrate: [method: "merge" | "rebase", source: GitSource];
 }>();
 const search = shallowRef("");
@@ -27,6 +27,7 @@ const other = computed(() => !locked.value && !!selected.value && selected.value
   (selected.value.kind === "remote" || selected.value.name !== props.repo.branch));
 const canIntegrate = computed(() => other.value && !!props.repo.branch && !!props.repo.head);
 const actions = computed(() => [
+  { id: "git:branch", label: "从 '" + selected.value?.name + "' 新建分支…", disabled: locked.value },
   { id: "git:checkout", label: selected.value?.kind === "remote" ? "检出远程分支…" : "切换到此分支", disabled: !other.value },
   { id: "git:merge", label: "合并到当前分支…", disabled: !canIntegrate.value },
   { id: "git:rebase", label: "将当前分支变基到此处…", disabled: !canIntegrate.value },
@@ -34,7 +35,9 @@ const actions = computed(() => [
 
 function act(id: string) {
   const item = selected.value;
-  if (!item || item.kind === "tag" || !other.value) return;
+  if (!item || item.kind === "tag" || locked.value) return;
+  if (id === "git:branch") return emit("branch", item);
+  if (!other.value) return;
   if (id === "git:checkout") emit("checkout", item);
   else if (canIntegrate.value) emit("integrate", id === "git:merge" ? "merge" : "rebase", { kind: item.kind, name: item.name });
 }
@@ -56,7 +59,7 @@ function groupKey(group: RefGroup) {
   <aside aria-label="分支和标签">
     <div class="rail">
       <button class="btn-ghost btn-icon" title="隐藏分支列表" @click="emit('hide')"><ChevronLeft :size="15" /></button>
-      <button class="btn-ghost btn-icon" title="新建分支" :disabled="locked" @click="emit('branch')"><Plus :size="17" /></button>
+      <button class="btn-ghost btn-icon" title="新建分支" :disabled="locked" @click="emit('branch', selected?.kind === 'tag' ? undefined : selected)"><Plus :size="17" /></button>
       <button class="btn-ghost btn-icon" title="检出所选分支" :disabled="!other" @click="act('git:checkout')"><CornerDownLeft :size="15" /></button>
       <button class="btn-ghost btn-icon" title="合并到当前分支" :disabled="!canIntegrate" @click="act('git:merge')"><GitMerge :size="15" /></button>
       <button class="btn-ghost btn-icon" title="将当前分支变基到所选分支" :disabled="!canIntegrate" @click="act('git:rebase')"><GitPullRequestArrow :size="15" /></button>

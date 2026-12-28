@@ -131,6 +131,7 @@ pub fn run() {
             commands::get_container_logs,
             commands::get_compose_project_logs,
             commands::inspect_container,
+            commands::export_images,
             commands::remove_image,
             commands::remove_volume,
             commands::remove_network,

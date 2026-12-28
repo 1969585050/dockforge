@@ -1,0 +1,78 @@
+import type { ContainerInfo, DockerOverview, NetworkInfo } from "../types/dockforge";
+
+type Endpoint = { container: ContainerInfo; network: NetworkInfo; addresses: string[]; byName: boolean };
+const palette = ["#70a7fa", "#5ec7ae", "#c493f6", "#e6ab62", "#62bedb", "#dd82a1"];
+const matches = (q: string, ...parts: (string | undefined)[]) => parts.some(part => part?.toLowerCase().includes(q));
+
+export function topologyGraph(overview: Pick<DockerOverview, "networks" | "containers">, scope: string, query: string) {
+  const { networks, containers } = overview;
+  const byId = new Map(networks.map(n => [n.id, n]));
+  const byName = new Map<string, NetworkInfo | null>();
+  for (const net of networks) byName.set(net.name, byName.has(net.name) ? null : net);
+
+  const related = new Set<string>();
+  const endpoints: Endpoint[] = [];
+  for (const container of containers) {
+    for (const port of container.networks ?? []) {
+      // Docker 重建网络后，已退出的容器可能仍保留旧 ID。仅在名称唯一时显示这条配置。
+      const exact = port.id ? byId.get(port.id) : undefined;
+      const canUseName = !port.id || (container.state === "exited" && !port.addresses.length);
+      const network = exact ?? (canUseName ? byName.get(port.name) : null);
+      if (!network) continue;
+      if (scope === "container:" + container.id || scope === "project:" + container.composeProject) {
+        related.add(network.id);
+      }
+      endpoints.push({ container, network, addresses: port.addresses, byName: !exact && !!port.id });
+    }
+  }
+
+  const q = query.trim().toLowerCase();
+  const candidates = networks.filter(n => scope === "all" || scope === "network:" + n.id ||
+    (n.composeProject && scope === "project:" + n.composeProject) || related.has(n.id));
+  const matched = new Set(candidates.filter(n => !q || matches(q, n.name, n.driver, n.shortId, ...n.subnets ?? [], ...n.gateways ?? [])).map(n => n.id));
+  const included = new Set(candidates.map(n => n.id));
+  const groups = new Map<string, Endpoint[]>();
+  const peers = new Map<string, Endpoint[]>();
+  for (const link of endpoints) {
+    const { network, container, addresses } = link;
+    if (!included.has(network.id) || (!matched.has(network.id) &&
+        !matches(q, container.name, container.composeProject, container.shortId, ...addresses))) continue;
+    if (!groups.has(network.id)) groups.set(network.id, []);
+    if (!peers.has(container.id)) peers.set(container.id, []);
+    groups.get(network.id)!.push(link);
+    peers.get(container.id)!.push(link);
+  }
+
+  // 以网络为一组排列。多网卡容器只绘制一次，其余网络连到对应的地址行。
+  const visible = candidates.filter(n => matched.has(n.id) || groups.has(n.id))
+    .sort((a, b) => Number(groups.has(b.id)) - Number(groups.has(a.id)));
+  const colors = new Map(networks.map((n, i) => [n.id, palette[i % palette.length]]));
+  const placed = new Set<string>();
+  const boxes: { container: ContainerInfo; y: number; height: number; links: Endpoint[] }[] = [];
+  let y = 20;
+  const hubs = visible.map(network => {
+    const linked = groups.get(network.id) ?? [];
+    const members = linked.filter(l => !placed.has(l.container.id)).map(l => {
+      placed.add(l.container.id);
+      const links = peers.get(l.container.id)!;
+      return { container: l.container, y: 0, height: 40 + links.length * 20, links };
+    });
+    const total = members.reduce((sum, box) => sum + box.height + 12, -12);
+    const height = 78;
+    const band = Math.max(height, total);
+    let top = y + (band - total) / 2;
+    for (const box of members) {
+      box.y = top;
+      top += box.height + 12;
+      boxes.push(box);
+    }
+    const hub = { network, y: y + (band - height) / 2, height, count: linked.length, color: colors.get(network.id)! };
+    y += band + 20;
+    return hub;
+  });
+  const origins = new Map(hubs.map(h => [h.network.id, h.y + h.height / 2]));
+  const links = boxes.flatMap(box => box.links.map((link, i) => ({
+    ...link, color: colors.get(link.network.id)!, from: origins.get(link.network.id)!, to: box.y + 40 + 20 * i,
+  })));
+  return { networks: hubs, containers: boxes, links, height: y, colors };
+}

@@ -222,10 +222,38 @@ impl GitSyncEngine {
         dir: &Path,
         config: &SyncConfig,
         name: &str,
+        background: bool,
     ) -> Result<()> {
         let remote = resolve(dir, name).await?;
         let auth = self.remote_auth(config, &remote);
-        run_git(dir, &["fetch", name], auth.as_deref(), None).await?;
+        if !background {
+            run_git(dir, &["fetch", name], auth.as_deref(), None).await?;
+            return Ok(());
+        }
+        // 菜单只刷新远程跟踪引用，不受单分支克隆限制，也不覆盖拉取正在使用的 FETCH_HEAD。
+        let heads = format!("+refs/heads/*:refs/remotes/{name}/*");
+        let args = [
+            "-c",
+            "credential.interactive=false",
+            "fetch",
+            "--no-tags",
+            "--no-recurse-submodules",
+            "--no-write-fetch-head",
+            "--no-prune",
+            "--refmap=",
+            name,
+            &heads,
+        ];
+        let env = [
+            ("GCM_INTERACTIVE", "Never"),
+            ("SSH_ASKPASS_REQUIRE", "never"),
+        ];
+        tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            run_git(dir, &args, auth.as_deref(), Some(&env)),
+        )
+        .await
+        .map_err(|_| DockForgeError::Sync("刷新远程分支超时".into()))??;
         Ok(())
     }
 

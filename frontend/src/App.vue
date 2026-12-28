@@ -22,6 +22,10 @@ import ComposeFinder from "./components/ComposeFinder.vue";
 import { composeLocations, composeFileFor, type ComposeLocation } from "./utils/compose";
 import NewEntryDialog from "./components/NewEntryDialog.vue";
 import StackWorkspace from "./components/StackWorkspace.vue";
+import DockerViewTabs from "./components/DockerViewTabs.vue";
+import ImageLibrary from "./components/ImageLibrary.vue";
+import NetworkTopology from "./components/NetworkTopology.vue";
+import { dockerViews, type DockerView } from "./types/dockforge";
 import CommitPanel from "./components/CommitPanel.vue";
 import GitToolbar from "./components/GitToolbar.vue";
 import McpPanel from "./components/McpPanel.vue";
@@ -192,13 +196,29 @@ function toggleSidebar(panel: Sidebar) {
 }
 const showHistory = shallowRef(false);
 const previewPath = shallowRef("");
+const viewTabs = ref<DockerView[]>([]);
+const activeView = shallowRef<DockerView | null>(null);
+const networkScope = shallowRef("all");
+const showingDiff = computed(() => showCommit.value && !!previewPath.value);
+
+function openDockerView(view: DockerView, scope = "all") {
+  previewPath.value = "";
+  if (!viewTabs.value.includes(view)) viewTabs.value.push(view);
+  if (view === "networks") networkScope.value = scope;
+  activeView.value = view;
+}
+
+function inspectResource(kind: "container" | "network" | "image", id: string) {
+  handleSelectService({ kind, id }, "dashboard");
+}
+
 const commitPanel = useTemplateRef<InstanceType<typeof CommitPanel>>("commitPanel");
 const gitToolbar = useTemplateRef<InstanceType<typeof GitToolbar>>("gitToolbar");
 const rollbackPaths = shallowRef<string[]>();
 const ruleDialog = shallowRef<{ path: string; ignored: boolean; force: boolean }>();
 const {
   repo, busy: gitBusy, error: gitError, activity: gitActivity, refresh: refreshGit, run: runGit,
-  addPolicy, tracking, offerTracking, answerTracking,
+  branchRefresh, addPolicy, tracking, offerTracking, answerTracking,
 } = useGit({
   notify,
   hasUnsavedChanges: () => Boolean(stackWorkspaceRef.value?.isDirty),
@@ -233,7 +253,7 @@ function openRollback(paths: string[]) {
 function openBottom(history: boolean) {
   showHistory.value = history;
   layout.value.consoleExpanded = true;
-  if (history) void refreshGit();
+  if (history) void branchRefresh.refresh();
 }
 
 function toggleBottom(history: boolean) {
@@ -318,6 +338,12 @@ function notify(payload: { kind: "success" | "error"; text: string }) {
   }, 3600);
 }
 
+async function refreshWorkspace() {
+  void branchRefresh.refresh();
+  await refreshAll(false);
+  await projectTree.value?.refresh();
+}
+
 async function refreshAll(includeGit = true) {
   if (!isTauriRuntime()) return;
   const gitRefresh = includeGit ? refreshGit() : undefined;
@@ -346,6 +372,7 @@ async function refreshSelectedStack() {
 
 let projectRequest = 0;
 async function handleSelectStack(name: string, file?: string) {
+  if (file || name !== selectedStackName.value) activeView.value = null;
   const request = ++projectRequest;
   if (file && name === selectedStackName.value && stackWorkspaceRef.value) {
     const editor = stackWorkspaceRef.value;
@@ -1289,7 +1316,7 @@ onBeforeUnmount(() => {
           ref="gitToolbar"
           v-model:add-policy="addPolicy"
           :repo="repo" :busy="gitBusy" :error="gitError" :run="runGit"
-          @refresh="refreshGit" @commit="openCommit" @history="openBottom(true)"
+          :branch-refresh="branchRefresh" @refresh="refreshGit" @commit="openCommit" @history="openBottom(true)"
         />
       </div>
       <div class="topbar-right">
@@ -1310,7 +1337,7 @@ onBeforeUnmount(() => {
           class="btn-ghost btn-icon"
           :disabled="refreshing"
           title="刷新"
-          @click="refreshAll()"
+          @click="refreshWorkspace"
         >
           <RefreshCw :size="14" />
         </button>
@@ -1412,10 +1439,11 @@ onBeforeUnmount(() => {
       />
 
       <div ref="mainStage" class="main-stage">
-        <GitDiff v-if="showCommit && previewPath" :path="previewPath" :refresh="repo" @close="previewPath = ''" />
+        <GitDiff v-if="showingDiff" :path="previewPath" :refresh="repo" @close="previewPath = ''" />
         <StackWorkspace
           v-if="selectedStackName && selectedStackDetail"
-          v-show="!showCommit || !previewPath"
+          v-show="!showingDiff"
+          :background="!!activeView" @show-file="activeView = null"
           ref="stackWorkspaceRef"
           :detail="selectedStackDetail"
           :file-status="fileStatus"
@@ -1427,9 +1455,14 @@ onBeforeUnmount(() => {
           @generate-env-example="generateEnvExample"
           @saved="refreshGit"
           @notify="notify"
-        />
+        >
+          <DockerViewTabs v-model:tabs="viewTabs" v-model:active="activeView" />
+        </StackWorkspace>
+        <div v-else-if="!showingDiff && viewTabs.length" class="file-tabs">
+          <DockerViewTabs v-model:tabs="viewTabs" v-model:active="activeView" />
+        </div>
 
-        <section v-else-if="!showCommit || !previewPath" class="main-pane">
+        <section v-if="!showingDiff && !activeView && !selectedStackDetail" class="main-pane">
           <div class="empty-state">
             <Server :size="36" style="opacity: 0.35" />
             <div>从左侧选择项目</div>
@@ -1438,6 +1471,11 @@ onBeforeUnmount(() => {
             </button>
           </div>
         </section>
+        <NetworkTopology v-if="viewTabs.includes('networks')" v-show="!showingDiff && activeView === 'networks'"
+          v-model="networkScope" :overview="overview" :refreshing="refreshing"
+          @refresh="refreshAll(false)" @inspect="inspectResource" />
+        <ImageLibrary v-if="viewTabs.includes('images')" v-show="!showingDiff && activeView === 'images'"
+          :overview="overview" :refreshing="refreshing" @refresh="refreshAll(false)" @inspect="inspectResource" @notify="notify" />
       </div>
 
       <div
@@ -1453,10 +1491,10 @@ onBeforeUnmount(() => {
         :repo="repo" :error="gitError" :busy="gitBusy" :run="runGit" :activity="gitActivity"
         @clear="gitActivity = []"
         @copy="copyText($event, '提交哈希')"
-        @branch="gitToolbar?.newBranch()" @checkout="gitToolbar?.checkout($event)"
+        @branch="gitToolbar?.newBranch($event)" @checkout="gitToolbar?.checkout($event)"
         @integrate="(method, source) => gitToolbar?.integrate(method, source)"
         @remotes="gitToolbar?.openRemotes()"
-        @close="toggleBottom(true)" @refresh="refreshGit" @commit="openCommit"
+        @close="toggleBottom(true)" @refresh="branchRefresh.refresh" @commit="openCommit"
       />
       <TaskConsole
         v-show="layout.consoleExpanded && !showHistory"
@@ -1475,6 +1513,7 @@ onBeforeUnmount(() => {
         @open-project="openComposeProject"
         @refresh-overview="refreshAll"
         @select-service="handleSelectService"
+        @open-view="openDockerView"
         @project-action="(action, service) => runProjectAction(activeComposeProject, action, undefined, service)"
         @select-container="(id) => handleSelectService({ kind: 'container', id })"
         @open-url="handleOpenUrl"
@@ -1494,6 +1533,7 @@ onBeforeUnmount(() => {
             @locate="openComposeProject"
             @stop-project="runProjectAction($event, 'stop')"
             @select="handleSelectService"
+            @open-view="openDockerView"
             @context-menu="handleContextMenu"
           />
           <div class="splitter-v services-divider" role="separator" aria-orientation="vertical"
@@ -1503,7 +1543,7 @@ onBeforeUnmount(() => {
       </TaskConsole>
     </div>
 
-    <ProjectPath :project="selectedStackName" :path="stackWorkspaceRef?.activeFile ?? ''"
+    <ProjectPath :resource="activeView ? dockerViews[activeView] : undefined" :project="selectedStackName" :path="stackWorkspaceRef?.activeFile ?? ''"
       :preview="showCommit ? previewPath : ''" :meta="stackWorkspaceRef?.editorMeta ?? ''"
       :file-status="fileStatus" @open="openPath" />
 

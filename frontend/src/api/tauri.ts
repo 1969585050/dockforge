@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview, type DragDropEvent } from "@tauri-apps/api/webview";
 import { open, save } from "@tauri-apps/plugin-dialog";
@@ -121,6 +121,11 @@ export const api = {
   getComposeProjectLogs: (project: string, tail = 80) =>
     invoke<ProjectLogLine[]>("get_compose_project_logs", { project, tail }),
   inspectContainer: (id: string) => invoke<string>("inspect_container", { id }),
+  exportImages(imageIds: string[], name: string, report: (bytes: number) => void) {
+    const progress = new Channel<number>();
+    progress.onmessage = report;
+    return invoke<string | null>("export_images", { imageIds, name, progress });
+  },
   removeImage: (id: string, force = false) => invoke<void>("remove_image", { id, force }),
   removeVolume: (name: string, force = false) => invoke<void>("remove_volume", { name, force }),
   removeNetwork: (id: string) => invoke<void>("remove_network", { id }),

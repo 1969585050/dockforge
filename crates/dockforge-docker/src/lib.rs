@@ -1,3 +1,4 @@
+mod archive;
 pub mod engine;
 pub mod runner;
 

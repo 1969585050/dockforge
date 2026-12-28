@@ -13,7 +13,7 @@ const props = defineProps<{
   run: (action: GitAction) => Promise<boolean>;
 }>();
 const emit = defineEmits<{
-  close: []; refresh: []; commit: []; branch: []; remotes: []; clear: []; copy: [hash: string];
+  close: []; refresh: []; commit: []; branch: [from?: LogRef]; remotes: []; clear: []; copy: [hash: string];
   checkout: [name: string]; integrate: [method: "merge" | "rebase", source: GitSource];
 }>();
 const isConsole = shallowRef(false);
@@ -95,7 +95,7 @@ function checkout(item: LogRef) {
     </div>
     <div v-else-if="repo?.initialized" v-show="!isConsole" class="log-layout" :style="{ gridTemplateColumns: columns }">
       <GitLogBranches v-if="branches" v-model="reference" :groups="groups" :repo="repo" :disabled="busy"
-        @hide="left = false" @checkout="checkout" @branch="emit('branch')" @remotes="emit('remotes')"
+        @hide="left = false" @checkout="checkout" @branch="emit('branch', $event)" @remotes="emit('remotes')"
         @integrate="(method, source) => emit('integrate', method, source)" />
       <div v-if="branches" class="divider" title="调整分支列表宽度" @pointerdown.left.prevent="drag($event, 'left')" @dblclick="sizes.left = 26" />
       <GitHistory v-model:reference="reference" v-model:selected="selected" :repo="repo" :groups="groups" :busy="busy"

@@ -20,6 +20,7 @@ import { api } from "../api/tauri";
 
 const props = defineProps<{
   detail: StackDetail;
+  background?: boolean;
   fileStatus: FileStatusLookup;
   busy: boolean;
 }>();
@@ -40,6 +41,7 @@ const emit = defineEmits<{
   (e: "notify", payload: { kind: "success" | "error"; text: string }): void;
   (e: "generate-env-example", stackName: string): void;
   (e: "saved"): void;
+  (e: "show-file"): void;
 }>();
 
 const activeFile = ref<string>("");
@@ -290,7 +292,7 @@ defineExpose({
 </script>
 
 <template>
-  <section class="main-pane">
+  <section class="main-pane" :class="{ 'tabs-only': background }">
     <div class="file-tabs" @contextmenu.prevent="openFilesBarMenu">
       <div ref="tabBar" class="file-tabs-scroll">
         <button
@@ -298,15 +300,16 @@ defineExpose({
           :key="file"
           class="file-tab"
           :title="file"
-          :class="{ active: activeFile === file }"
-          @click="activeFile !== file && loadFile(file)"
+          :class="{ active: !background && activeFile === file }"
+          @click="emit('show-file'); activeFile !== file && loadFile(file)"
           @contextmenu.prevent.stop="openFileMenu($event, file)"
         >
           <span :data-git-status="fileStatus(detail.summary.name + '/' + file, isDirty && activeFile === file)">{{ file }}</span>
           <span v-if="isDirty && activeFile === file" class="tab-dirty-dot" />
         </button>
       </div>
-      <div class="file-tabs-actions">
+      <slot />
+      <div v-show="!background" class="file-tabs-actions">
         <button
           class="btn-ghost btn-icon save-tab-icon"
           :class="{ 'is-dirty': isDirty }"
@@ -365,7 +368,7 @@ defineExpose({
       </div>
     </div>
 
-    <div v-if="selectedDockerfile" class="build-bar compact">
+    <div v-if="selectedDockerfile" v-show="!background" class="build-bar compact">
       <input
         v-model="imageTag"
         type="text"
@@ -381,7 +384,7 @@ defineExpose({
       </button>
     </div>
 
-    <div class="editor-wrap">
+    <div v-show="!background" class="editor-wrap">
       <CodeEditor
         ref="codeEditorRef"
         v-model="fileContent"

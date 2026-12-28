@@ -2,14 +2,15 @@
 import { computed, nextTick, onMounted, reactive, shallowRef, useTemplateRef, watch } from "vue";
 import {
   ArrowDownLeft, ArrowUpRight, Check, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown,
-  Download, Folder, GitBranch, GitMerge, GitPullRequestArrow, History, Link2, Plus, Search, Settings, Star, Tag,
+  Download, Folder, GitBranch, GitMerge, GitPullRequestArrow, History, Link2, Plus, RefreshCw, Search, Settings, Star, Tag,
 } from "lucide-vue-next";
 import type { GitAction, GitAddPolicy, GitOverview, GitSource } from "../types/dockforge";
 import { branchRows, type BranchRow, type LogRef } from "../utils/gitLog";
+import type { BranchRefresh } from "../composables/useBranchRefresh";
 
-const props = defineProps<{ repo: GitOverview; run: (action: GitAction) => Promise<boolean> }>();
+const props = defineProps<{ repo: GitOverview; run: (action: GitAction) => Promise<boolean>; branchRefresh: BranchRefresh }>();
 const emit = defineEmits<{
-  close: []; commit: []; history: []; branch: []; worktree: []; revision: [tag?: string];
+  close: []; commit: []; history: []; branch: [from?: LogRef]; worktree: []; revision: [tag?: string];
   remotes: []; pull: [name?: string]; push: []; track: [name: string];
   integrate: [method: "merge" | "rebase", source?: GitSource];
 }>();
@@ -59,8 +60,10 @@ const branchActions = computed<Command[]>(() => {
   const { branch, head } = props.repo;
   const { kind, name } = item;
   if (kind === "tag") return [{ label: "签出标记…", icon: Tag, action: () => emit("revision", name) }];
-  if (current(item)) return actions.value.filter(c => !c.extra && (!c.group || c.icon === Plus));
+  const create: Command = { label: "从 '" + name + "' 新建分支…", icon: Plus, action: () => emit("branch", item) };
+  if (current(item)) return [create, ...actions.value.filter(c => !c.extra && !c.group)];
   const changes: Command[] = [
+    create,
     kind === "remote"
       ? { label: "签出为本地分支…", icon: GitBranch, action: () => emit("track", name) }
       : { label: "签出", icon: GitBranch, action: () => props.run({ kind: "switch", branch: name, create: false }) },
@@ -140,11 +143,16 @@ onMounted(() => search.value?.focus());
     <div class="tools">
       <label><Search :size="14" /><input ref="search" v-model="text" placeholder="搜索分支和操作"
         aria-label="搜索分支和操作" @focus="active = undefined" /></label>
+      <button v-if="repo.remotes.length" class="btn-ghost btn-icon" title="刷新远程分支"
+        :disabled="branchRefresh.pending" :aria-busy="branchRefresh.pending" @click="active = undefined; branchRefresh.refresh()">
+        <RefreshCw :size="14" :class="{ spinning: branchRefresh.pending }" />
+      </button>
       <button v-if="!settings" class="btn-ghost btn-icon" :title="folded.size ? '全部展开' : '全部折叠'"
         :disabled="!!query" @click="collapseAll"><component :is="folded.size ? ChevronsUpDown : ChevronsDownUp" :size="14" /></button>
       <button class="btn-ghost btn-icon" :aria-pressed="settings" title="更多 Git 操作与设置"
         @click="text = ''; settings = !settings; resetView()"><Settings :size="15" /></button>
     </div>
+    <div v-if="branchRefresh.warning" class="note warning" role="status" :title="branchRefresh.warning">{{ branchRefresh.warning }}</div>
     <div ref="list" class="choices" role="menu" @scroll="active = undefined">
       <template v-for="(cmd, i) in shown" :key="cmd.label">
         <div v-if="!query && i && cmd.group !== shown[i-1].group" class="context-menu-sep" />
@@ -184,7 +192,7 @@ onMounted(() => search.value?.focus());
     <div v-if="active" ref="flyout" class="popover-menu flyout" role="menu" :style="at">
       <div class="note" :title="active.name">{{ active.name }}</div>
       <button v-for="cmd in branchActions" :key="cmd.label" class="context-menu-item" role="menuitem"
-        :disabled="cmd.disabled" @click="run(cmd)"><component :is="cmd.icon" :size="14" /><span>{{ cmd.label }}</span></button>
+        :disabled="cmd.disabled" :title="cmd.label" @click="run(cmd)"><component :is="cmd.icon" :size="14" /><span>{{ cmd.label }}</span></button>
     </div>
   </div>
 </template>
@@ -193,6 +201,9 @@ onMounted(() => search.value?.focus());
 .branches { left: 0; right: auto; width: min(384px, 54vw); max-height: min(72vh, 620px); padding: 9px; background: var(--bg-panel); border-color: var(--border); }
 .tools, .tools label, .policy { display: flex; align-items: center; gap: 6px; }
 .tools { padding: 2px 2px 5px; }
+.spinning { animation: rotate 1s linear infinite; }
+@keyframes rotate { to { transform: rotate(360deg); } }
+.note.warning { color: #e2a96c; flex-shrink: 0; }
 .tools label { flex: 1; min-width: 0; padding: 0 8px; border-radius: 5px; border: 1px solid var(--border-strong); color: var(--text-muted); }
 .tools input { width: 100%; min-width: 0; border: 0; background: none; outline: none; padding: 6px 2px; font-size: 12px; color: var(--text); }
 .tools button[aria-pressed=true] { background: var(--bg-active); }

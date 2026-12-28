@@ -1,6 +1,7 @@
 import { onBeforeUnmount, onMounted, shallowRef, watch } from "vue";
 import { api, isTauriRuntime } from "../api/tauri";
 import { integrationMessage } from "../utils/git";
+import { useBranchRefresh } from "./useBranchRefresh";
 import type { GitAction, GitActivity, GitAddPolicy, GitOverview } from "../types/dockforge";
 
 const addPolicyKey = "dockforge.git.addNewFiles";
@@ -61,6 +62,11 @@ export function useGit(options: {
       if (id === request) error.value = String(err);
     }
   }
+
+  const branchRefresh = useBranchRefresh(() => {
+    if (!repo.value?.initialized || repo.value.operation || busy.value || error.value) return [];
+    return repo.value.remotes.map(remote => remote.name);
+  }, refresh);
 
   async function run(action: GitAction) {
     if (busy.value) return false;
@@ -133,5 +139,5 @@ export function useGit(options: {
 
   onMounted(() => window.addEventListener("focus", refresh));
   onBeforeUnmount(() => window.removeEventListener("focus", refresh));
-  return { repo, busy, error, activity, refresh, run, addPolicy, tracking, offerTracking, answerTracking };
+  return { repo, busy, error, activity, refresh, branchRefresh, run, addPolicy, tracking, offerTracking, answerTracking };
 }

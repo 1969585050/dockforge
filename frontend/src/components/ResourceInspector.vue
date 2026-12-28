@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { Copy, ExternalLink, Trash2 } from "lucide-vue-next";
+import { Copy, Download, ExternalLink, Trash2 } from "lucide-vue-next";
+import ContainerResources from "./ContainerResources.vue";
 import type { ContainerInfo, DockerOverview, SelectedItem } from "../types/dockforge";
 import {
   extractContainerEndpoints,
@@ -15,10 +16,12 @@ const props = defineProps<{
   overview: DockerOverview;
   container?: ContainerInfo;
   inspect: boolean;
+  exporting: boolean;
 }>();
 
 const emit = defineEmits<{
   (e: "refresh"): void;
+  (e: "download", ids: string[], name: string): void;
   (e: "cleared"): void;
   (e: "notify", payload: { kind: "success" | "error"; text: string }): void;
 }>();
@@ -128,6 +131,14 @@ async function deleteNetwork() {
         <div class="kv-grid">
           <div class="kv-label">状态</div>
           <div class="kv-value">{{ container.status }}</div>
+          <div class="kv-label">镜像</div>
+          <div class="kv-value pane-actions">
+            {{ container.image }}
+            <button class="btn-sm" :disabled="exporting || !container.imageId"
+              @click="container.imageId && emit('download', [container.imageId], container.image)">
+              <Download :size="13" />下载镜像
+            </button>
+          </div>
           <template v-if="containerEndpoints.length > 0">
             <div class="kv-label">访问地址</div>
             <div class="kv-value endpoint-list">
@@ -169,15 +180,10 @@ async function deleteNetwork() {
             <div class="kv-label">运行目录</div>
             <div class="kv-value">{{ container.composeWorkingDir }}</div>
           </template>
-          <template v-if="container.mounts?.length">
-            <div class="kv-label">挂载</div>
-            <div class="kv-value">
-              <div v-for="mount in container.mounts" :key="mount.destination" class="mount-line">
-                {{ mount.source }} → {{ mount.destination }}
-                <span v-if="mount.writable != null" class="mount-mode">{{ mount.writable ? "读写" : "只读" }}</span>
-              </div>
-            </div>
-          </template>
+          <div class="kv-label">卷与挂载</div>
+          <div class="kv-value"><ContainerResources :container="container" field="mounts" /></div>
+          <div class="kv-label">网络</div>
+          <div class="kv-value"><ContainerResources :container="container" field="networks" /></div>
         </div>
       </div>
     </template>
@@ -190,7 +196,10 @@ async function deleteNetwork() {
           <span class="badge">{{ formatBytes(image.size) }}</span>
         </div>
         <div class="pane-actions">
-          <button class="btn-danger btn-sm" @click="deleteImage">
+          <button class="btn-sm" :disabled="exporting" @click="emit('download', [image.id], image.repoTags[0] || image.shortId)">
+            <Download :size="13" />下载镜像
+          </button>
+          <button class="btn-danger btn-sm" :disabled="exporting" @click="deleteImage">
             <Trash2 :size="13" /> 删除镜像
           </button>
         </div>
@@ -257,8 +266,12 @@ async function deleteNetwork() {
           <div class="kv-value">{{ network.driver }}</div>
           <div class="kv-label">作用域</div>
           <div class="kv-value">{{ network.scope }}</div>
-          <div class="kv-label">Internal</div>
-          <div class="kv-value">{{ network.internal ? "true" : "false" }}</div>
+          <div class="kv-label">子网</div>
+          <div class="kv-value">{{ network.subnets?.join(", ") || "—" }}</div>
+          <div class="kv-label">网关</div>
+          <div class="kv-value">{{ network.gateways?.join(", ") || "—" }}</div>
+          <div class="kv-label">内部网络</div>
+          <div class="kv-value">{{ network.internal ? "是" : "否" }}</div>
         </div>
       </div>
     </template>

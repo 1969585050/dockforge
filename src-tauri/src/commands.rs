@@ -533,6 +533,54 @@ pub async fn inspect_container(id: String) -> Result<String, String> {
 }
 
 #[tauri::command]
+pub async fn export_images(
+    window: tauri::WebviewWindow,
+    image_ids: Vec<String>,
+    name: String,
+    progress: tauri::ipc::Channel<u64>,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let stem: String = name
+        .chars()
+        .take(96)
+        .map(|c| {
+            if c.is_alphanumeric() || "-_.".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let Some(file) = window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .set_title("打包并下载 Docker 镜像")
+        .set_file_name(format!("{}-images.tar", stem.trim_matches('.')))
+        .add_filter("Docker 镜像归档", &["tar"])
+        .blocking_save_file()
+    else {
+        return Ok(None);
+    };
+    let path = file.into_path().map_err(|err| err.to_string())?;
+    if !path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("tar"))
+    {
+        return Err("请用 .tar 扩展名保存 Docker 镜像".into());
+    }
+    let engine = DockerEngine::connect_local().map_err(|e| e.to_string())?;
+    engine
+        .export_images(&image_ids, &path, |bytes| {
+            let _ = progress.send(bytes);
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(Some(path.display().to_string()))
+}
+
+#[tauri::command]
 pub async fn remove_image(id: String, force: Option<bool>) -> Result<(), String> {
     let engine = DockerEngine::connect_local().map_err(|e| e.to_string())?;
     engine

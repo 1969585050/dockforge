@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, shallowRef, useTemplateRef, watch } from "vue";
 import {
-  Check, ChevronDown, ChevronRight, ChevronsDownUp, FilePlus2,
+  Check, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, FilePlus2,
   Folder, FolderClosed, FolderPlus, Search, X,
 } from "lucide-vue-next";
 import { useProjectTree, type ProjectRow } from "../composables/useProjectTree";
@@ -24,7 +24,9 @@ const emit = defineEmits<{
   "new-entry": [location: EntryLocation];
   "context-menu": [payload: { x: number; y: number; target: ContextMenuTarget }];
 }>();
-const { folders, rows, current, selected, toggle, reveal, refresh: refreshTree } = useProjectTree(() => props.stacks);
+const {
+  folders, rows, current, selected, select, toggle, reveal, refresh: refreshTree, expanding, expandAll, collapseAll,
+} = useProjectTree(() => props.stacks);
 const { view, flat, files, loading, errors, refreshFiles } = useProjectFiles(() => props.stacks);
 const viewMenu = shallowRef(false);
 function chooseView(value: ProjectView) {
@@ -76,23 +78,14 @@ async function locate(stackName: string, path: string, directory = false) {
 }
 
 watch([() => props.selectedStack, () => props.activeFile, view], ([stack, file], old) => {
-  if (flat.value) folders.clear();
+  if (flat.value && folders.size) collapseAll();
   if (stack && (sections.value.stacks || old[0])) void locate(stack, file);
 }, { immediate: true });
 
 function activate(row: ProjectRow) {
-  if (row.expanded !== undefined) {
-    sections.value.stacks = true;
-    // 等编辑器接受切换后再展开，避免未保存或加载失败时折叠原项目。
-    if (!row.entry && !row.expanded && props.selectedStack !== row.stack.name) {
-      emit("select-stack", row.stack.name);
-    } else {
-      void toggle(row);
-    }
-  } else {
-    if (row.key === activeKey.value) selected.value = row.key;
-    emit("select-stack", row.stack.name, row.path);
-  }
+  if (row.expanded !== undefined) return select(row);
+  if (row.key === activeKey.value) select(row);
+  emit("select-stack", row.stack.name, row.path);
 }
 
 function targetFor(row: ProjectRow): ContextMenuTarget {
@@ -116,15 +109,15 @@ function create(isDirectory: boolean) {
 }
 
 function openMenu(event: MouseEvent, row?: ProjectRow) {
-  if (row) selected.value = row.key;
+  if (row) select(row);
   const target: ContextMenuTarget = row ? targetFor(row) : { kind: "stack_root", parent: parent.value };
   emit("context-menu", { x: event.clientX, y: event.clientY, target });
 }
 
-function collapse() {
-  folders.clear();
-  selected.value = props.selectedStack ? props.selectedStack + "/" : "";
-  sections.value.stacks = false;
+function toggleFolder(row: ProjectRow) {
+  if (row.expanded === undefined) return;
+  sections.value.stacks = true;
+  void toggle(row);
 }
 
 defineExpose({ refresh, locate });
@@ -151,7 +144,12 @@ defineExpose({ refresh, locate });
         <button class="btn-ghost btn-icon" title="新建文件" :disabled="!parent" @click="create(false)"><FilePlus2 :size="15" /></button>
         <button class="btn-ghost btn-icon" title="新建文件夹" :disabled="!parent" @click="create(true)"><FolderPlus :size="15" /></button>
         <button class="btn-ghost btn-icon" title="筛选项目" @click="toggleSearch"><Search :size="15" /></button>
-        <button v-if="!flat" class="btn-ghost btn-icon" title="全部折叠" @click="collapse"><ChevronsDownUp :size="15" /></button>
+        <template v-if="!flat">
+          <button class="btn-ghost btn-icon" title="全部展开" :disabled="expanding || !stacks.length"
+            @click="sections.stacks = true; expandAll()"><ChevronsUpDown :size="15" /></button>
+          <button class="btn-ghost btn-icon" title="全部折叠" :disabled="!folders.size && !expanding"
+            @click="sections.stacks = false; collapseAll()"><ChevronsDownUp :size="15" /></button>
+        </template>
       </template>
     </div>
     <div ref="tree" role="tree" aria-label="项目文件" class="project-scroll">
@@ -161,8 +159,14 @@ defineExpose({ refresh, locate });
             :aria-expanded="row.expanded" :aria-selected="row.key === selected"
             :title="row.entry ? row.key : row.stack.path + (row.stack.workingDir ? '\n运行目录　' + row.stack.workingDir : '')"
             :style="{ paddingLeft: 4 + 19 * row.depth + 'px' }"
-            @click="activate(row)" @contextmenu.stop.prevent="openMenu($event, row)">
-            <component v-if="row.expanded !== undefined" :is="row.expanded ? ChevronDown : ChevronRight" class="caret" :size="13" />
+            @click="activate(row)" @dblclick="toggleFolder(row)"
+            @keydown.right.prevent="row.expanded === false && toggleFolder(row)"
+            @keydown.left.prevent="row.expanded && toggleFolder(row)"
+            @contextmenu.stop.prevent="openMenu($event, row)">
+            <span v-if="row.expanded !== undefined" class="caret" :title="row.expanded ? '折叠' : '展开'"
+              @click.stop="$event.detail < 2 && toggleFolder(row)" @dblclick.stop>
+              <component :is="row.expanded ? ChevronDown : ChevronRight" :size="13" />
+            </span>
             <template v-if="!row.entry">
               <span class="project-icon"><FolderClosed :size="16" /></span>
               <strong>{{ row.stack.name }}</strong><span class="root-path">{{ row.stack.workingDir || row.stack.path }}</span>
@@ -207,6 +211,7 @@ defineExpose({ refresh, locate });
 .project-node:hover { background: var(--bg-hover); }
 .project-node[aria-selected=true] { background: var(--bg-active); color: #fff; }
 .project-node:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+.caret { display: inline-flex; align-items: center; height: 100%; padding: 0 3px; margin: 0 -3px; }
 .caret, .folder, .project-icon { color: #b6b9c1; }
 .folder { fill: #45474c; }
 .project-icon { position: relative; display: inline-flex; }

@@ -408,7 +408,32 @@ body.resizing-row * {
 
 .main-stage {
   grid-area: editor;
+  flex-direction: column;
 }
+
+.main-stage > .main-pane.tabs-only { flex: none; }
+.resource-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--bg-panel);
+}
+.resource-tools .spacer { flex: 1; }
+.resource-tools select { font-size: 12px; height: 28px; max-width: 240px; }
+.resource-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-muted);
+  padding: 0 8px;
+  height: 28px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+}
+.resource-search:focus-within { border-color: var(--accent); }
+.resource-search input { width: 175px; background: transparent; outline: 0; padding: 0; font-size: 12px; border: none; }
 
 .main-stage > .main-pane {
   flex: 1;
@@ -533,6 +558,7 @@ body.resizing-row * {
   flex-wrap: wrap;
 }
 
+.file-tabs { justify-content: flex-start; gap: 4px; }
 .file-tabs-scroll,
 .console-tabs {
   display: flex;
@@ -548,6 +574,7 @@ body.resizing-row * {
 }
 
 .file-tabs-actions {
+  margin-left: auto;
   display: flex;
   align-items: center;
   flex-shrink: 0;
@@ -609,9 +636,6 @@ body.resizing-row * {
   align-items: baseline;
   gap: 7px 18px;
 }
-
-.mount-line + .mount-line { margin-top: 4px; }
-.mount-mode { margin-left: 8px; color: var(--text-muted); font-family: inherit; }
 
 .kv-label {
   color: var(--text-muted);
@@ -1203,20 +1227,7 @@ body.resizing-row * {
   .kv-value { margin-bottom: 5px; }
 }
 
-.project-dashboard { overflow: auto; }
-.project-dashboard table {
-  width: 100%;
-  border-collapse: collapse;
-  text-align: left;
-  font-size: 12px;
-  white-space: nowrap;
-}
-.project-dashboard th, .project-dashboard td {
-  padding: 7px 12px;
-  border-bottom: 1px solid var(--bg-panel);
-}
-.project-dashboard th { color: var(--text-muted); font-weight: 500; }
-.project-dashboard .log-container-link { display: inline-flex; align-items: center; text-decoration: none; }
+.archive-progress { padding: 5px 12px; font-size: 12px; color: #a8c7ff; background: var(--accent-bg); }
 
 .inspector-embedded { flex: 1; }
 

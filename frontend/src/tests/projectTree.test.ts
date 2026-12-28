@@ -46,6 +46,49 @@ describe("项目树", () => {
     expect(tree.folders.size).toBe(0);
   });
 
+  it("单击选中不读取目录，全部展开含子目录，全部折叠后不再加载", async () => {
+    const read = vi.spyOn(api, "listStackEntries").mockImplementation(async (_, path) =>
+      !path ? [entry("docs", true)] : path === "docs" ? [entry("sub", true)] : [entry("file.md")]);
+    const tree = useProjectTree(() => [stack, { ...stack, name: "db" }]);
+    tree.select(tree.rows.value[0]);
+    expect(tree.selected.value).toBe("app/");
+    expect(read).not.toHaveBeenCalled();
+    await tree.expandAll();
+    expect(tree.rows.value.filter(r => !r.expanded).map(r => r.key)).toEqual(["app/docs/sub/file.md", "db/docs/sub/file.md"]);
+    tree.select(tree.rows.value[1]);
+    expect(tree.selected.value).toBe("app/docs");
+    expect(tree.folders.size).toBe(6);
+    tree.collapseAll();
+    await tree.refresh();
+    expect(tree.rows.value.map(r => r.key)).toEqual(["app/", "db/"]);
+    expect(tree.selected.value).toBe("app/");
+    expect(read).toHaveBeenCalledTimes(6);
+  });
+
+  it("全部展开期间全部折叠不会被迟到的响应覆盖", async () => {
+    const read = vi.spyOn(api, "listStackEntries").mockResolvedValueOnce([entry("docs", true)]).mockResolvedValue([]);
+    const tree = useProjectTree(() => [stack]);
+    const pending = tree.expandAll();
+    tree.collapseAll();
+    await pending;
+    expect(tree.folders.size).toBe(0);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("大量目录刷新限制并发，全部折叠会取消排队中的加载", async () => {
+    const stacks = Array.from({ length: 23 }, (_, i) => ({ ...stack, name: "site-" + i }));
+    const read = vi.spyOn(api, "listStackEntries").mockResolvedValue([]);
+    const tree = useProjectTree(() => stacks);
+    await tree.expandAll();
+    expect(tree.folders.size).toBe(23);
+    read.mockClear();
+    const pending = tree.refresh();
+    tree.collapseAll();
+    await pending;
+    expect(read.mock.calls.length).toBeLessThan(23);
+    expect(tree.folders.size).toBe(0);
+  });
+
   it("展开后立即折叠，迟到的目录内容不会重新打开节点", async () => {
     vi.spyOn(api, "listStackEntries").mockResolvedValue([entry("compose.yaml")]);
     const tree = useProjectTree(() => [stack]);
@@ -56,32 +99,32 @@ describe("项目树", () => {
     expect(tree.rows.value[0].expanded).toBe(false);
   });
 
-  it("切换项目只保留新路径，旧目录迟到的响应和刷新不会重新展开", async () => {
+  it("打开其他项目保留之前的目录，手动折叠只影响目标子树", async () => {
     const other = { ...stack, name: "app-dev" };
     const read = vi.spyOn(api, "listStackEntries").mockResolvedValue([entry("compose.yaml")]);
     const tree = useProjectTree(() => [stack, other]);
-    const previous = tree.reveal("app", "dev/compose.yaml");
+    const previous = tree.reveal("app", "compose.yaml");
     await tree.reveal("app-dev", "compose.yaml");
     await previous;
     read.mockClear();
     await tree.refresh();
-    expect(read.mock.calls).toEqual([["app-dev", ""]]);
-    expect(tree.rows.value.map(r => r.key)).toEqual(["app/", "app-dev/", "app-dev/compose.yaml"]);
+    expect(read.mock.calls).toEqual([["app", ""], ["app-dev", ""]]);
+    expect(tree.rows.value.map(r => r.key)).toEqual(["app/", "app/compose.yaml", "app-dev/", "app-dev/compose.yaml"]);
     expect(tree.current.value?.key).toBe("app-dev/compose.yaml");
     await tree.toggle(tree.rows.value[0]);
-    expect([...tree.folders.keys()]).toEqual(["app/"]);
+    expect([...tree.folders.keys()]).toEqual(["app-dev/"]);
   });
 
-  it("切换同级目录会收起上一分支，保留共同父节点并允许手动折叠", async () => {
+  it("同级目录独立展开，定位文件时保留其他分支", async () => {
     vi.spyOn(api, "listStackEntries").mockImplementation(async (_, path) =>
       path === "" ? [entry("部署", true)] : path === "部署"
         ? [entry("dev", true), entry("dev2", true)] : [entry("compose.yaml")]);
     const tree = useProjectTree(() => [stack]);
     await tree.reveal("app", "部署/dev/compose.yaml");
     await tree.toggle(tree.rows.value.find(row => row.path === "部署/dev2")!);
-    expect([...tree.folders.keys()]).toEqual(["app/", "app/部署", "app/部署/dev2"]);
+    expect([...tree.folders.keys()]).toEqual(["app/", "app/部署", "app/部署/dev", "app/部署/dev2"]);
     await tree.reveal("app", "部署/dev/compose.yaml");
-    expect([...tree.folders.keys()]).toEqual(["app/", "app/部署", "app/部署/dev"]);
+    expect([...tree.folders.keys()]).toEqual(["app/", "app/部署", "app/部署/dev", "app/部署/dev2"]);
     await tree.toggle(tree.rows.value[1]);
     await tree.refresh();
     expect([...tree.folders.keys()]).toEqual(["app/"]);

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef } from "vue";
 import { Box, ChevronDown, ChevronRight, HardDrive, Layers, LayoutGrid, Network, Server } from "lucide-vue-next";
-import type { ContainerInfo, DockerOverview, ServiceSelection, SidebarSectionsState, StackSummary } from "../types/dockforge";
+import type { ContainerInfo, DockerOverview, DockerView, ServiceSelection, SidebarSectionsState, StackSummary } from "../types/dockforge";
 import type { ContextMenuTarget } from "../utils/contextMenu";
 import { groupContainersByProject } from "../utils/grouping";
 import ContainerIndicator from "./ContainerIndicator.vue";
@@ -15,6 +15,7 @@ const props = defineProps<{
 const sections = defineModel<SidebarSectionsState>("sections", { required: true });
 const emit = defineEmits<{
   select: [item: ServiceSelection];
+  openView: [view: DockerView];
   locate: [project: string];
   stopProject: [project: string];
   contextMenu: [payload: { x: number; y: number; target: ContextMenuTarget }];
@@ -97,6 +98,14 @@ function toggle(group: Group) {
   }
 }
 
+function openGroup(group: Group) {
+  if ("project" in group) return emit("select", { kind: "compose", project: group.project });
+  if (group.key === "images" || group.key === "networks") {
+    emit("openView", group.key);
+    if (!isExpanded(group)) toggle(group);
+  } else toggle(group);
+}
+
 function resourceKey(item: Resource): string {
   return item.kind === "volume" ? item.name : item.id;
 }
@@ -148,9 +157,10 @@ function projectMenu(event: MouseEvent, group: Group) {
             class="services-tree-label"
             :aria-haspopup="'project' in group ? 'menu' : undefined"
             :aria-keyshortcuts="'project' in group ? 'F4 Control+F2' : undefined"
-            :title="'project' in group ? group.label + ' · ' + group.state + ' · 双击定位 Compose 文件' : group.label"
+            :title="'project' in group ? group.label + ' · ' + group.state + ' · 双击定位 Compose 文件'
+              : group.key === 'images' ? '查看全部镜像' : group.key === 'networks' ? '查看网络拓扑' : group.label"
             @dblclick="'project' in group && emit('locate', group.project)"
-            @click="'project' in group ? emit('select', { kind: 'compose', project: group.project }) : toggle(group)"
+            @click="openGroup(group)"
           >
             <component :is="group.icon" :size="13" :class="{ 'compose-running': 'running' in group && group.running }" />
             <span class="services-tree-text">{{ group.label }}</span>

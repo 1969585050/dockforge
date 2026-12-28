@@ -21,7 +21,7 @@ const icons: Record<string, Component> = {
   up: Play, start: Play, restart: RotateCcw, stop: Square, delete: Trash2, remove: Trash2,
   pull: Download, upload_files: Upload, refresh: RefreshCw,
   reset: RotateCcw, track: FilePlus2, untrack: FileMinus2,
-  checkout: GitBranch, merge: GitMerge, squash: GitMerge, rebase: GitPullRequestArrow,
+  branch: GitBranch, checkout: GitBranch, merge: GitMerge, squash: GitMerge, rebase: GitPullRequestArrow,
   down: ArrowDownToLine, source: Pencil, terminal: SquareTerminal, file: FileText,
 };
 

@@ -150,6 +150,106 @@ async fn squash_only_accepts_consecutive_commits_on_current_branch() {
 }
 
 #[tokio::test]
+async fn branch_menu_fetch_discovers_heads_without_touching_the_worktree_or_fetch_head() {
+    let tmp = init().await;
+    let dir = tmp.path();
+    let remote = tempfile::tempdir().unwrap();
+    git(remote.path(), &["init", "--bare", "-b", "main"]).await;
+    action(
+        dir,
+        json!({"kind":"remote","name":"origin","url":remote.path()}),
+    )
+    .await
+    .unwrap();
+    git(dir, &["push", "-u", "origin", "main"]).await;
+    git(
+        dir,
+        &[
+            "config",
+            "remote.origin.fetch",
+            "+refs/heads/main:refs/remotes/origin/main",
+        ],
+    )
+    .await;
+    git(remote.path(), &["branch", "company", "main"]).await;
+    git(remote.path(), &["tag", "unrelated", "main"]).await;
+    fs::write(dir.join("compose.yml"), "staged").unwrap();
+    git(dir, &["add", "compose.yml"]).await;
+    fs::write(dir.join("compose.yml"), "edited").unwrap();
+    fs::write(dir.join("extra"), "untracked").unwrap();
+    let fetch_head = dir.join(".git/FETCH_HEAD");
+    fs::write(&fetch_head, "pending pull").unwrap();
+    let before = overview(dir).await.unwrap();
+    assert_eq!(before.remote_branches, ["origin/main"]);
+    let status = git(dir, &["status", "--porcelain"]).await;
+    let index = git(dir, &["write-tree"]).await;
+    action(
+        dir,
+        json!({"kind":"fetch","remote":"origin","background":true}),
+    )
+    .await
+    .unwrap();
+    let after = overview(dir).await.unwrap();
+    assert_eq!(after.remote_branches, ["origin/company", "origin/main"]);
+    assert_eq!(after.branches, before.branches);
+    assert_eq!(after.tree.branch, before.tree.branch);
+    assert_eq!(after.tree.head, before.tree.head);
+    assert!(after.tags.is_empty());
+    assert_eq!(git(dir, &["status", "--porcelain"]).await, status);
+    assert_eq!(git(dir, &["write-tree"]).await, index);
+    assert_eq!(fs::read_to_string(fetch_head).unwrap(), "pending pull");
+}
+
+#[tokio::test]
+async fn branch_menu_creates_from_selected_ref_without_tracking_it() {
+    let tmp = init().await;
+    let dir = tmp.path();
+    let first = git(dir, &["rev-parse", "HEAD"]).await;
+    git(dir, &["branch", "feature/base"]).await;
+    git(dir, &["update-ref", "refs/remotes/origin/company", &first]).await;
+    fs::write(dir.join("compose.yml"), "second").unwrap();
+    git(dir, &["commit", "-am", "second"]).await;
+    let second = git(dir, &["rev-parse", "HEAD"]).await;
+    let create = |branch: &str, start: &str| json!({"kind":"switch","create":true,"branch":branch,"start":start});
+    for invalid in [
+        "--force",
+        "HEAD~1",
+        "refs/tags/foo",
+        "refs/heads/missing",
+        "refs/heads/main~1",
+    ] {
+        assert!(action(dir, create("bad", invalid)).await.is_err());
+    }
+    assert!(action(
+        dir,
+        json!({"kind":"switch","create":false,"branch":"feature/base","start":"refs/heads/main"})
+    )
+    .await
+    .is_err());
+    assert!(action(dir, json!({"kind":"switch","create":true,"branch":"bad","start":"refs/heads/main","tracking":"origin/company"})).await.is_err());
+    fs::write(dir.join("compose.yml"), "local changes").unwrap();
+    assert!(action(dir, create("protected", "refs/heads/feature/base"))
+        .await
+        .is_err());
+    assert_eq!(
+        fs::read_to_string(dir.join("compose.yml")).unwrap(),
+        "local changes"
+    );
+    fs::write(dir.join("compose.yml"), "second").unwrap();
+    for (branch, start, expected) in [
+        ("local-copy", "refs/heads/feature/base", &first),
+        ("main-copy", "refs/heads/main", &second),
+        ("remote-copy", "refs/remotes/origin/company", &first),
+    ] {
+        action(dir, create(branch, start)).await.unwrap();
+        let tree = working_tree(dir).await.unwrap();
+        assert_eq!(tree.branch.as_deref(), Some(branch));
+        assert_eq!(tree.head.as_ref(), Some(expected));
+        assert!(tree.upstream.is_none());
+    }
+}
+
+#[tokio::test]
 async fn checkout_remote_requires_an_existing_ref_and_sets_up_tracking() {
     let tmp = init().await;
     let dir = tmp.path();

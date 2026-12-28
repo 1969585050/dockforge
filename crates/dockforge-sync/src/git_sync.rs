@@ -462,7 +462,7 @@ pub(crate) async fn run_git_bytes(
     extra_env: Option<&[(&str, &str)]>,
 ) -> Result<Vec<u8>> {
     let mut cmd = Command::new("git");
-    cmd.env("GIT_TERMINAL_PROMPT", "0");
+    cmd.kill_on_drop(true).env("GIT_TERMINAL_PROMPT", "0");
     if let Some(envs) = extra_env {
         for (k, v) in envs {
             cmd.env(k, v);

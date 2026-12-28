@@ -9,8 +9,9 @@ use bollard::network::{ListNetworksOptions, PruneNetworksOptions};
 use bollard::volume::{ListVolumesOptions, PruneVolumesOptions, RemoveVolumeOptions};
 use bollard::Docker;
 use dockforge_core::{
-    ContainerAction, ContainerInfo, ContainerMount, DockForgeError, DockerOverview, ImageInfo,
-    NetworkInfo, PortMapping, ProjectLogLine, PruneReport, Result, VolumeInfo,
+    ContainerAction, ContainerInfo, ContainerMount, ContainerNetwork, DockForgeError,
+    DockerOverview, ImageInfo, NetworkInfo, PortMapping, ProjectLogLine, PruneReport, Result,
+    VolumeInfo,
 };
 use futures_util::StreamExt;
 
@@ -110,8 +111,27 @@ impl DockerEngine {
                     })
                     .collect();
 
+                let mut networks: Vec<_> = c
+                    .network_settings
+                    .and_then(|settings| settings.networks)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(name, endpoint)| ContainerNetwork {
+                        id: endpoint.network_id.unwrap_or_default(),
+                        name,
+                        addresses: [endpoint.ip_address, endpoint.global_ipv6_address]
+                            .into_iter()
+                            .flatten()
+                            .filter(|ip| !ip.is_empty())
+                            .collect(),
+                    })
+                    .collect();
+                networks.sort_by(|a, b| a.name.cmp(&b.name));
+
                 ContainerInfo {
                     id,
+                    image_id: c.image_id.unwrap_or_default(),
+                    networks,
                     short_id,
                     name,
                     image: c.image.unwrap_or_default(),
@@ -137,7 +157,12 @@ impl DockerEngine {
                         .into_iter()
                         .filter_map(|mount| {
                             Some(ContainerMount {
-                                source: mount.name.filter(|s| !s.is_empty()).or(mount.source)?,
+                                kind: mount.typ.map(|t| t.to_string()).unwrap_or_default(),
+                                source: mount
+                                    .name
+                                    .filter(|s| !s.is_empty())
+                                    .or(mount.source)
+                                    .unwrap_or_default(),
                                 destination: mount.destination?,
                                 writable: mount.rw,
                             })
@@ -253,7 +278,7 @@ impl DockerEngine {
 
     pub async fn list_images(&self) -> Result<Vec<ImageInfo>> {
         let opts = ListImagesOptions::<String> {
-            all: false,
+            all: true,
             ..Default::default()
         };
         let rows = self
@@ -287,6 +312,17 @@ impl DockerEngine {
                 .to_lowercase()
         });
         Ok(list)
+    }
+
+    pub async fn export_images(
+        &self,
+        ids: &[String],
+        path: &std::path::Path,
+        progress: impl FnMut(u64),
+    ) -> Result<()> {
+        let images = self.list_images().await?;
+        let refs = crate::archive::image_refs(ids, &images)?;
+        crate::archive::write_archive(path, self.client.export_images(&refs), progress).await
     }
 
     pub async fn remove_image(&self, id: &str, force: bool) -> Result<()> {
@@ -354,6 +390,7 @@ impl DockerEngine {
                 let id = n.id.unwrap_or_default();
                 let short_id = short_id(&id);
                 let labels = n.labels.unwrap_or_default();
+                let ipam = n.ipam.and_then(|pool| pool.config).unwrap_or_default();
                 NetworkInfo {
                     id,
                     short_id,
@@ -361,6 +398,8 @@ impl DockerEngine {
                     driver: n.driver.unwrap_or_default(),
                     scope: n.scope.unwrap_or_default(),
                     internal: n.internal.unwrap_or(false),
+                    subnets: ipam.iter().filter_map(|cfg| cfg.subnet.clone()).collect(),
+                    gateways: ipam.into_iter().filter_map(|cfg| cfg.gateway).collect(),
                     compose_project: labels.get("com.docker.compose.project").cloned(),
                 }
             })

@@ -5,6 +5,8 @@ import {
 } from "lucide-vue-next";
 import type { GitAction, GitAddPolicy, GitIntegrationMethod, GitOverview, GitSource } from "../types/dockforge";
 import { api } from "../api/tauri";
+import type { BranchRefresh } from "../composables/useBranchRefresh";
+import type { LogRef } from "../utils/gitLog";
 import GitBranchMenu from "./GitBranchMenu.vue";
 import GitIntegrateDialog from "./GitIntegrateDialog.vue";
 import GitOperationDialog from "./GitOperationDialog.vue";
@@ -14,6 +16,7 @@ import GitPushDialog from "./GitPushDialog.vue";
 
 const props = defineProps<{
   repo: GitOverview | null;
+  branchRefresh: BranchRefresh;
   busy: boolean;
   error: string;
   run: (action: GitAction) => Promise<boolean>;
@@ -25,6 +28,7 @@ const menu = shallowRef(false);
 const dialog = shallowRef<"remote" | "branch" | "worktree" | "revision" | "push" | "integrate" | "operation" | null>(null);
 const input = shallowRef("");
 const tracking = shallowRef<string>();
+const start = shallowRef<LogRef>();
 const directory = shallowRef("");
 const baseHead = shallowRef("");
 const duplicate = computed(() => props.repo?.branches.includes(input.value));
@@ -57,6 +61,7 @@ function showDialog(kind: NonNullable<typeof dialog.value>) {
   dialog.value = kind;
   input.value = "";
   tracking.value = undefined;
+  start.value = undefined;
   directory.value = "";
   baseHead.value = props.repo?.head ?? "";
 }
@@ -66,8 +71,10 @@ function revision(tag = "") {
   input.value = tag;
 }
 
-function newBranch() {
-  if (props.repo?.initialized && !props.busy && !operation.value) showDialog("branch");
+function newBranch(from?: LogRef) {
+  if (!props.repo?.initialized || props.busy || operation.value || from?.kind === "tag") return;
+  showDialog("branch");
+  start.value = from;
 }
 
 function openPull(name = remote.value) {
@@ -105,7 +112,7 @@ async function submit() {
     action = { kind: "worktree", branch: name, head: baseHead.value, directory: directory.value };
   } else {
     if (duplicate.value) return;
-    action = { kind: "switch", branch: name, create: true, tracking: tracking.value };
+    action = { kind: "switch", branch: name, create: true, tracking: tracking.value, start: start.value?.value };
   }
   if (await props.run(action)) dialog.value = null;
 }
@@ -140,7 +147,7 @@ onBeforeUnmount(() => {
   <div ref="anchor" class="popover-anchor git-toolbar">
     <button
       class="btn-ghost btn-sm branch-picker" title="Git 分支与远程仓库" :disabled="busy"
-      :aria-expanded="menu" @click="menu = !menu; if (menu) emit('refresh')"
+      :aria-expanded="menu" @click="menu = !menu; if (menu) branchRefresh.refresh()"
     >
       <GitBranch :size="15" />
       <span>{{ branchName }}</span>
@@ -164,7 +171,7 @@ onBeforeUnmount(() => {
       </button>
     </template>
     <GitBranchMenu v-if="menu && repo?.initialized && !error && !operation" v-model:add-policy="addPolicy"
-      :repo="repo" :run="run" @close="menu = false" @pull="openPull" @push="openPush"
+      :repo="repo" :run="run" :branch-refresh="branchRefresh" @close="menu = false" @pull="openPull" @push="openPush"
       @commit="emit('commit')" @history="emit('history')" @remotes="showDialog('remote')"
       @branch="newBranch" @worktree="showDialog('worktree')" @revision="revision"
       @track="checkout" @integrate="integrate" />
@@ -198,7 +205,7 @@ onBeforeUnmount(() => {
         <span>签出后会进入分离 HEAD 状态。要在此版本上继续工作，请新建分支。</span>
       </template>
       <template v-else>
-        <label for="git-input">从 {{ tracking || branchName }} {{ dialog === 'worktree' ? '创建独立工作树和新分支' : '创建并切换到' }}</label>
+        <label for="git-input">从 {{ tracking || start?.name || branchName }} {{ dialog === 'worktree' ? '创建独立工作树和新分支' : '创建并切换到' }}</label>
         <input id="git-input" v-model.trim="input" type="text" placeholder="分支名称" required />
         <span v-if="duplicate">本地分支已存在，请更换名称或直接切换到该分支。</span>
         <button v-if="dialog === 'worktree'" type="button" :title="directory" @click="chooseDirectory">

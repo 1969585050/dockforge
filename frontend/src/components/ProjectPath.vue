@@ -8,6 +8,7 @@ import { pathSegments } from "../utils/projectPath";
 import ProjectFileIcon from "./ProjectFileIcon.vue";
 
 const props = defineProps<{
+  resource?: string;
   project: string | null;
   path: string;
   meta: string;
@@ -32,7 +33,7 @@ function close(restoreFocus = false) {
   anchor.value = undefined;
 }
 
-watch([segments, () => props.preview], () => {
+watch([segments, () => props.preview, () => props.resource], () => {
   close();
   if (trail.value) trail.value.scrollLeft = trail.value.scrollWidth;
 }, { flush: "post", immediate: true });
@@ -98,6 +99,7 @@ function blur(event: FocusEvent) {
 <template>
   <footer class="status-line" @focusout="blur" @keydown.esc.stop="close(true)">
     <span v-if="preview" class="preview">{{ preview }}</span>
+    <template v-else-if="resource">Docker <ChevronRight :size="13" />{{ resource }}</template>
     <nav v-else ref="trail" aria-label="当前文件路径" class="trail" @wheel.prevent="trail && (trail.scrollLeft += $event.deltaY || $event.deltaX)">
       <template v-for="(part, index) in segments" :key="index">
         <ChevronRight v-if="index" :size="13" class="separator" />
@@ -110,7 +112,7 @@ function blur(event: FocusEvent) {
         </button>
       </template>
     </nav>
-    <span class="meta">{{ preview ? "Git 差异" : path ? meta : "" }}</span>
+    <span class="meta">{{ preview ? "Git 差异" : !resource && path ? meta : "" }}</span>
     <div v-if="anchor" ref="popup" role="menu" tabindex="-1" aria-label="目录内容" class="entries"
       :style="{ '--anchor-x': left + 'px' }" @keydown.up.prevent="move(-1)" @keydown.down.prevent="move(1)"
       @keydown.left.prevent="up" @mousedown.prevent>

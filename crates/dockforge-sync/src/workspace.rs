@@ -139,6 +139,7 @@ pub enum GitAction {
         branch: String,
         create: bool,
         tracking: Option<String>,
+        start: Option<String>,
     },
     Remote {
         name: String,
@@ -150,6 +151,8 @@ pub enum GitAction {
     },
     Fetch {
         remote: String,
+        #[serde(default)]
+        background: bool,
     },
     Pull {
         remote: String,
@@ -515,6 +518,54 @@ async fn checkout_revision(dir: &Path, revision: &str) -> Result<()> {
     Ok(())
 }
 
+async fn switch_branch(
+    dir: &Path,
+    branch: &str,
+    create: bool,
+    tracking: Option<String>,
+    start: Option<String>,
+) -> Result<()> {
+    validate_branch(dir, branch).await?;
+    let mut args = vec!["switch", "--no-overwrite-ignore"];
+    let upstream;
+    match (create, tracking, start.as_deref()) {
+        (false, None, None) => args.extend(["--no-guess", branch]),
+        (true, None, None) => args.extend(["-c", branch]),
+        (true, Some(name), None) => {
+            if !overview(dir).await?.remote_branches.contains(&name) {
+                return Err(DockForgeError::InvalidInput(
+                    "请选择已提取的远程分支".into(),
+                ));
+            }
+            upstream = format!("refs/remotes/{name}");
+            args.extend(["--track", "-c", branch, &upstream]);
+        }
+        (true, None, Some(reference)) => {
+            let repo = overview(dir).await?;
+            let exists = reference
+                .strip_prefix("refs/heads/")
+                .is_some_and(|name| repo.branches.iter().any(|b| b == name))
+                || reference
+                    .strip_prefix("refs/remotes/")
+                    .is_some_and(|name| repo.remote_branches.iter().any(|b| b == name));
+            if !exists {
+                return Err(DockForgeError::InvalidInput(
+                    "源分支不存在，请刷新分支列表".into(),
+                ));
+            }
+            // 从远程分支派生新分支时，不将原远程分支设为推送目标。
+            args.extend(["--no-track", "-c", branch, reference]);
+        }
+        _ => {
+            return Err(DockForgeError::InvalidInput(
+                "创建起点与跟踪目标不能同时指定，且仅限新建分支".into(),
+            ))
+        }
+    }
+    run_git(dir, &args, None, None).await?;
+    Ok(())
+}
+
 async fn add_worktree(dir: &Path, branch: &str, head: &str, directory: &str) -> Result<()> {
     validate_branch(dir, branch).await?;
     validate_hash(head)?;
@@ -617,23 +668,8 @@ impl GitSyncEngine {
                 branch,
                 create,
                 tracking,
-            } => {
-                validate_branch(dir, &branch).await?;
-                let mut args = vec!["switch", "--no-overwrite-ignore"];
-                let source;
-                if let Some(upstream) = tracking {
-                    if !create || !overview(dir).await?.remote_branches.contains(&upstream) {
-                        return Err(DockForgeError::InvalidInput(
-                            "请选择已提取的远程分支".into(),
-                        ));
-                    }
-                    source = format!("refs/remotes/{upstream}");
-                    args.extend(["--track", "-c", &branch, &source]);
-                } else {
-                    args.extend([if create { "-c" } else { "--no-guess" }, &branch]);
-                }
-                run_git(dir, &args, None, None).await?;
-            }
+                start,
+            } => switch_branch(dir, &branch, create, tracking, start).await?,
             GitAction::Remote {
                 name,
                 url,
@@ -648,7 +684,9 @@ impl GitSyncEngine {
             GitAction::RemoveRemote { name } => {
                 remote::remove(dir, &name).await?;
             }
-            GitAction::Fetch { remote } => self.fetch_remote(dir, config, &remote).await?,
+            GitAction::Fetch { remote, background } => {
+                self.fetch_remote(dir, config, &remote, background).await?
+            }
             GitAction::Pull { remote } => {
                 Integration::pull(dir, remote)
                     .await?
@@ -776,6 +814,7 @@ mod tests {
                     branch: "test".into(),
                     create: true,
                     tracking: None,
+                    start: None,
                 },
             )
             .await
@@ -792,6 +831,7 @@ mod tests {
                     branch: "main".into(),
                     create: false,
                     tracking: None,
+                    start: None,
                 },
             )
             .await
@@ -898,6 +938,7 @@ mod tests {
                 &cfg,
                 GitAction::Fetch {
                     remote: "origin".into(),
+                    background: false,
                 },
             )
             .await
