@@ -263,6 +263,9 @@ textarea:focus {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.topbar-left {
   min-width: 0;
 }
 
@@ -357,7 +360,19 @@ textarea:focus {
   margin-left: calc(-1 * var(--panel-gap) - 2px);
 }
 
-.topology-toggle[aria-pressed="true"],
+.resource-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  background: var(--bg-root);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.resource-switch .topology-toggle svg { color: #8ab4f8; }
+.resource-switch .images-toggle svg { color: #80c9c1; }
+.resource-switch button[aria-pressed="true"],
 .ai-toggle[aria-expanded="true"] {
   background: var(--bg-active);
   color: #c8dcff;

@@ -1412,10 +1412,16 @@ onBeforeUnmount(() => {
       </div>
       <div class="topbar-right">
         <button class="btn-ghost btn-icon" title="查找 Compose (Ctrl+P)" @click="finder = ''"><FolderSearch :size="16" /></button>
-        <button class="btn-ghost btn-sm topology-toggle" title="查看全部容器的网络拓扑"
-          :aria-pressed="activeView === 'networks' && !showingDiff" @click="openDockerView('networks')">
-          <Network :size="15" /> 网络拓扑
-        </button>
+        <div class="resource-switch" role="group" aria-label="Docker 资源视图">
+          <button class="btn-ghost btn-sm topology-toggle" title="查看全部容器的网络拓扑"
+            :aria-pressed="activeView === 'networks' && !showingDiff" @click="openDockerView('networks')">
+            <Network :size="15" /> 网络拓扑
+          </button>
+          <button class="btn-ghost btn-sm images-toggle" title="查看全部镜像"
+            :aria-pressed="activeView === 'images' && !showingDiff" @click="openDockerView('images')">
+            <Layers :size="15" /> 镜像管理
+          </button>
+        </div>
         <button class="btn-ghost btn-sm ai-toggle" title="AI 助手" aria-controls="ai-panel"
           :aria-expanded="aiOpen" @click="aiOpen = !aiOpen">
           <Sparkles :size="14" /> AI 助手

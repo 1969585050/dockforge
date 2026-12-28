@@ -226,7 +226,9 @@ onBeforeUnmount(() => {
 <style scoped>
 .branch-picker[aria-expanded=true] { background: var(--bg-hover); color: #fff; }
 .folder-name { min-width: 0; text-overflow: ellipsis; overflow: hidden; }
-.git-toolbar { align-items: center; gap: 3px; }
+.git-toolbar { align-items: center; gap: 3px; min-width: 0; }
+.branch-picker { min-width: 0; }
+.branch-picker svg { flex: none; }
 .branch-picker span { max-width: 22vw; overflow: hidden; text-overflow: ellipsis; }
 .git-menu { left: 0; right: auto; min-width: 208px; max-width: 380px; max-height: 70vh; overflow: auto; }
 .git-note { padding: 5px 10px; color: var(--text-muted); font-size: 12px; }
