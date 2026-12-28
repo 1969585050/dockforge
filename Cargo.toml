@@ -1,0 +1,50 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/dockforge-core",
+    "crates/dockforge-docker",
+    "crates/dockforge-sync",
+    "src-tauri",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+dockforge-core = { path = "crates/dockforge-core" }
+dockforge-docker = { path = "crates/dockforge-docker" }
+dockforge-sync = { path = "crates/dockforge-sync" }
+
+base64 = "0.22"
+bollard = "0.18"
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "6"
+futures-util = "0.3"
+hex = "0.4"
+keyring = "3"
+regex = "1"
+reqwest = { version = "0.13", default-features = false, features = ["native-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+url = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = "warn"
+
+# 面向分发的体积优化构建，保留默认的 panic 展开和全部功能。
+[profile.compact]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"

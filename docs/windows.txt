@@ -1,0 +1,33 @@
+DockForge v{version}  |  Windows 10 / 11 · x64
+
+把散落在不同目录里的 Docker Compose 项目集中起来，按名称、路径或端口找到它们。
+
+首次使用
+1. 将整个压缩包解压到任意文件夹，双击 DockForge.exe。无需安装 Node.js 或 Rust。
+2. 窗口需要 Microsoft Edge WebView2 运行时。若缺少此组件，可从微软官网安装。
+3. 要运行服务，请先启动 Docker Desktop，或准备好 Docker Engine、Docker CLI 和 Compose v2。
+4. 点击顶部的「+」新建或导入项目。已有相对路径挂载的项目，请核对运行目录。
+
+常用操作
+  项目下拉菜单  切换项目树、全部文件或仅 Compose 文件
+  底部路径      点击项目或文件夹逐级浏览，点击文件名切换同目录文件
+  左侧工具栏    再次点击已选中的工具可收起面板
+  Ctrl+P       查找 Compose 项目
+  F4           在服务树中选中项目后跳转到配置文件
+  Ctrl+F2      停止选中的 Compose 项目
+  右击项目     部署、重启、停止、下线或打开单独的日志窗口
+  拖动分隔线   调整服务树宽度，双击恢复默认宽度
+
+数据和版本控制
+  项目默认保存在 %USERPROFILE%\.dockforge\library，应用设置保存在 %APPDATA%\dockforge。
+  版本控制需安装 Git。所有项目共用一个本地仓库，请在提交和推送前检查文件及敏感信息。
+  「停止」保留容器。「下线」会移除容器和项目网络，容器可写层中的数据也会丢失。
+  AI 助手与 MCP 可按需启用。分享配置或日志前，请先检查并移除密码、令牌和密钥。
+
+检查更新
+  启动时自动检查，也可在「更多」中手动检查更新。请先保存编辑内容，再确认下载。
+  通过版本与包签名校验后，程序会在原目录替换自身并重启。请使用可写目录运行。
+
+版本与反馈
+  https://github.com/1969585050/dockforge/releases/tag/v{version}
+  https://github.com/1969585050/dockforge/issues

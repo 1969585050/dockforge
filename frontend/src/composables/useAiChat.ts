@@ -1,0 +1,84 @@
+import { computed, onBeforeUnmount, ref, shallowRef } from "vue";
+import { Channel, invoke } from "@tauri-apps/api/core";
+import { aiTarget, chatMessages, readAiSettings, type AiSettings, type Attachment, type ToolStep, type Turn } from "../utils/ai";
+import type { McpStatus } from "../utils/mcp";
+
+export function useAiChat(connection: () => McpStatus | null, changed: () => void) {
+  const settings = shallowRef(readAiSettings());
+  const target = computed(() => aiTarget(settings.value));
+  const turns = ref<Turn[]>([]);
+  const prompt = ref("");
+  const attachment = shallowRef<Attachment>();
+  const active = shallowRef("");
+  const busy = computed(() => !!active.value);
+
+  function reset() {
+    if (busy.value) return;
+    turns.value = [];
+    prompt.value = "";
+    attachment.value = undefined;
+  }
+
+  function configure(next: AiSettings) {
+    if (target.value.baseUrl !== aiTarget(next).baseUrl) reset();
+    settings.value = next;
+  }
+
+  async function send() {
+    if (busy.value || !prompt.value.trim()) return;
+    const id = crypto.randomUUID();
+    active.value = id;
+    turns.value.push({ question: prompt.value.trim(), attachment: attachment.value, answer: "" });
+    prompt.value = "";
+    attachment.value = undefined;
+    const turn = turns.value.at(-1)!;
+    const output = new Channel<string | ToolStep>();
+    output.onmessage = (part) => {
+      if (active.value !== id || turn.stopped) return;
+      if (typeof part === "string") {
+        turn.answer += part;
+        return;
+      }
+      const steps = turn.steps ??= [];
+      const current = steps.find(step => step.id === part.id);
+      if (current) current.phase = part.phase;
+      else steps.push(part);
+      if (part.phase === "done" && ["container_action","compose_action","pull_image","remove_resource"].includes(part.name)) changed();
+    };
+    try {
+      const input = { requestId: id, ...target.value, messages: chatMessages(turns.value), mcp: connection() };
+      await invoke("ai_chat", { input, output });
+    } catch (e) {
+      if (!turn.stopped) turn.error = String(e);
+    } finally {
+      for (const step of turn.steps ?? []) {
+        if (step.phase === "running") step.phase = turn.stopped ? "declined" : "error";
+      }
+      active.value = "";
+    }
+  }
+
+  async function stop() {
+    if (!active.value) return;
+    const turn = turns.value.at(-1)!;
+    turn.stopped = true;
+    try {
+      await invoke("stop_ai_chat", { requestId: active.value });
+    } catch (e) {
+      turn.stopped = false;
+      turn.error = String(e);
+    }
+  }
+
+  function retry() {
+    if (busy.value || prompt.value || attachment.value) return;
+    const last = turns.value.pop();
+    if (!last) return;
+    prompt.value = last.question;
+    attachment.value = last.attachment;
+    void send();
+  }
+
+  onBeforeUnmount(() => { if (busy.value) void stop(); });
+  return { settings, target, turns, prompt, attachment, busy, send, stop, reset, configure, retry };
+}
