@@ -6,6 +6,87 @@ use serde_json::{json, Value};
 use super::{access_token, HttpServer, McpStatus, TemplateLibraryManager};
 
 #[test]
+fn image_grants_are_per_turn_and_cannot_grant_other_operations() {
+    use super::approval::{AiTurn, ApprovalMode};
+    use tokio_util::sync::CancellationToken;
+    let cancel = CancellationToken::new();
+    let ask = AiTurn::new(ApprovalMode::default(), cancel.clone());
+    assert!(!ask.automatic("pull_image"));
+    let turn = AiTurn::new(ApprovalMode::Assist, cancel.clone());
+    assert!(turn.automatic("pull_image"));
+    for name in [
+        "remove_resource",
+        "docker.removeVolume",
+        "delete_project",
+        "git.push",
+        "container_logs",
+        "project.read",
+        "mcp.stop",
+        "unknown",
+    ] {
+        assert!(!turn.automatic(name));
+    }
+    assert!(turn.can_offer_images());
+    let in_flight = turn.clone();
+    turn.allow_images(["sha256:one".to_owned()].into_iter().collect());
+    assert!(in_flight.allows_image("sha256:one"));
+    assert!(!turn.can_offer_images());
+    assert!(!ask.allows_image("sha256:one"));
+    assert!(!turn.allows_image("sha256:two"));
+    assert!(!turn.automatic("remove_resource"));
+    cancel.cancel();
+    assert!(!turn.automatic("pull_image"));
+    assert!(!turn.allows_image("sha256:one"));
+    assert!(serde_json::from_str::<ApprovalMode>("\"superuser\"").is_err());
+}
+
+#[tokio::test]
+async fn local_approval_does_not_change_the_service_or_external_clients() {
+    use super::approval::{AiTurn, ApprovalMode};
+    let root = tempfile::tempdir().unwrap();
+    let server = HttpServer::start(
+        TemplateLibraryManager::new(root.path()),
+        McpStatus {
+            port: 0,
+            allow_desktop: true,
+            ..Default::default()
+        },
+        "test".into(),
+        None,
+    )
+    .await
+    .unwrap();
+    let client = TestClient::new(server.status.port);
+    let mut local = server.local.clone();
+    let params = json!({"name":"desktop_actions","arguments":{}});
+    for mode in [ApprovalMode::Assist, ApprovalMode::Full, ApprovalMode::Ask] {
+        local.turn = Some(AiTurn::new(mode, Default::default()));
+        let data = local.rpc("tools/call", params.clone()).await.unwrap();
+        let actions = &data["structuredContent"]["actions"];
+        assert_eq!(actions["layout.set"]["confirm"], mode == ApprovalMode::Ask);
+        assert_eq!(
+            actions["app.configure"]["confirm"],
+            mode != ApprovalMode::Full
+        );
+        assert!(actions["git.push"].is_null());
+        assert!(actions["docker.removeVolume"].is_null());
+        let external = client
+            .call(
+                "test",
+                "desktop_actions",
+                json!({"approval":"full","internal":true}),
+            )
+            .await;
+        let outside = &external["result"]["structuredContent"]["actions"];
+        assert_eq!(outside["layout.set"]["confirm"], true);
+        assert_eq!(outside["app.configure"]["confirm"], true);
+    }
+    local.turn.as_ref().unwrap().cancelled.cancel();
+    assert!(local.rpc("tools/call", params).await.is_err());
+    server.stop().await;
+}
+
+#[test]
 fn mode_credentials_are_stable_and_independent() {
     let store = dockforge_sync::InMemorySecretStore::default();
     let mut tokens = std::collections::HashSet::new();

@@ -4,7 +4,8 @@ use std::{
 };
 
 use rmcp::{
-    handler::server::wrapper::Parameters, model::CallToolResult, schemars, tool, tool_router,
+    handler::server::wrapper::Parameters, model::CallToolResult, schemars, service::RequestContext,
+    tool, tool_router, RoleServer,
 };
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -12,7 +13,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use super::{McpState, McpStatus, McpTools};
+use super::{approval::AiTurn, McpState, McpStatus, McpTools};
 
 static ACTIONS: LazyLock<Map<String, Value>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../../frontend/src/mcp/actions.json"))
@@ -110,7 +111,16 @@ pub(crate) async fn request(
     action: &str,
     params: &Value,
     execute: bool,
+    turn: Option<&AiTurn>,
+    image_count: usize,
 ) -> Result<Value, String> {
+    if turn.is_some_and(|t| t.cancelled.is_cancelled()) {
+        return Err("本轮授权已结束".into());
+    }
+    let automatic = turn.is_some_and(|t| t.automatic(action));
+    if !execute && automatic {
+        return Ok(Value::Null);
+    }
     let state = app.state::<McpState>();
     let (done, rx) = oneshot::channel();
     let id = Uuid::new_v4().to_string();
@@ -132,11 +142,20 @@ pub(crate) async fn request(
     app.emit_to(
         "main",
         "dockforge://mcp-request",
-        json!({"id":id, "action":action, "params":params, "execute":execute}),
+        json!({"id":id, "action":action, "params":params, "execute":execute,
+            "internal": turn.is_some(), "automatic":automatic, "imageCount":image_count}),
     )
     .map_err(|e| e.to_string())?;
-    tokio::time::timeout(Duration::from_secs(180), rx)
-        .await
+    let timeout = tokio::time::timeout(Duration::from_secs(180), rx);
+    let result = if let Some(turn) = turn {
+        tokio::select! {
+            _ = turn.cancelled.cancelled() => return Err("本轮授权已结束".into()),
+            result = timeout => result,
+        }
+    } else {
+        timeout.await
+    };
+    result
         .map_err(|_| "桌面请求已超时，请检查实际状态")?
         .map_err(|_| "操作已取消")?
 }
@@ -155,18 +174,29 @@ struct Action {
 impl McpTools {
     /// Discover currently authorized desktop actions for Git, editor, layout, tasks, Docker and projects. Call before desktop_action.
     #[tool(annotations(read_only_hint = true))]
-    async fn desktop_actions(&self) -> CallToolResult {
+    async fn desktop_actions(&self, ctx: RequestContext<RoleServer>) -> CallToolResult {
+        let turn = AiTurn::from_context(&ctx);
         let list: Map<_, _> = ACTIONS
             .iter()
             .filter(|(_, s)| self.options.permits(s))
-            .map(|(k, v)| (k.clone(), v.clone()))
+            .map(|(k, v)| {
+                let mut spec = v.clone();
+                if turn.is_some_and(|t| t.automatic(k)) {
+                    spec["confirm"] = Value::Bool(false);
+                }
+                (k.clone(), spec)
+            })
             .collect();
         CallToolResult::structured(json!({"actions":list}))
     }
 
-    /// Run one named operation returned by desktop_actions. Writes and sensitive reads require local approval. Never retry a declined action.
+    /// Run one named operation returned by desktop_actions under the local approval policy. Never retry a declined action.
     #[tool(annotations(read_only_hint = false, destructive_hint = true))]
-    async fn desktop_action(&self, Parameters(input): Parameters<Action>) -> CallToolResult {
+    async fn desktop_action(
+        &self,
+        Parameters(input): Parameters<Action>,
+        ctx: RequestContext<RoleServer>,
+    ) -> CallToolResult {
         let result: Result<Value, String> = async {
             if !ACTIONS
                 .get(&input.action)
@@ -182,7 +212,15 @@ impl McpTools {
             }
             let app = self.app.as_ref().ok_or("桌面程序未连接")?;
             let _guard = self.begin_control().map_err(|e| e.to_string())?;
-            request(app, &input.action, &Value::Object(input.params), true).await
+            request(
+                app,
+                &input.action,
+                &Value::Object(input.params),
+                true,
+                AiTurn::from_context(&ctx),
+                0,
+            )
+            .await
         }
         .await;
         match result {

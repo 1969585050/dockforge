@@ -2,6 +2,7 @@ import { isDockerfile, isEnvFile } from "./editorSyntax";
 import catalog from "../mcp/actions.json";
 
 export type ToolStep = { id: string; name: string; phase: "running" | "done" | "declined" | "error" };
+export type ApprovalMode = "ask" | "assist" | "full";
 const labels: Record<string, string> = {
   list_projects: "查看项目", get_project: "查看项目详情", docker_status: "检查 Docker",
   list_containers: "查询容器", list_images: "查询镜像", list_volumes: "查询数据卷", list_networks: "查询网络",

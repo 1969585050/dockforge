@@ -1,3 +1,4 @@
+pub(crate) mod approval;
 mod control;
 pub(crate) mod desktop;
 mod http;

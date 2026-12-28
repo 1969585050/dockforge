@@ -10,6 +10,8 @@ import type { TaskLogEvent } from "../types/dockforge";
 import { canAttachFile, previewText, toolLabel, type Attachment } from "../utils/ai";
 import type { McpStatus } from "../utils/mcp";
 import AiReply from "./AiReply.vue";
+import AiApprovalMenu from "./AiApprovalMenu.vue";
+import AiPromptInput from "./AiPromptInput.vue";
 import AiSettings from "./AiSettings.vue";
 
 const props = defineProps<{
@@ -31,15 +33,16 @@ const grants = computed(() => {
     mcp.allowGit && "Git", mcp.allowDesktop && "工作区"].filter(Boolean).join(" · ") || "只读";
 });
 const phases = { running: "调用中", done: "已完成", declined: "已取消", error: "未完成" };
-const { settings, target, turns, prompt, attachment, busy, send, stop, reset, configure, retry } =
+const { settings, target, turns, prompt, attachment, approval, busy, send, stop, reset, configure, retry } =
   useAiChat(() => connected.value ? props.mcp : null, () => emit("changed"));
+watch([() => props.mcp, useTools], () => { approval.value = "ask"; });
 const editing = shallowRef(!!props.settingsRequest);
 watch(() => props.settingsRequest, () => { if (!busy.value) editing.value = true; });
 const preview = ref<Attachment>();
 const loading = shallowRef(false);
 const notice = shallowRef("");
 const messages = useTemplateRef<HTMLElement>("messages");
-const input = useTemplateRef<HTMLTextAreaElement>("input");
+const input = useTemplateRef<InstanceType<typeof AiPromptInput>>("input");
 const fileAvailable = computed(() => canAttachFile(props.fileName) && !!props.fileContent);
 const logsAvailable = computed(() => props.consoleLogs ? !!props.consoleLogs.length : !!(props.containerId || props.projectName));
 const logLabel = computed(() => props.consoleLogs ? "控制台输出" : props.containerId
@@ -84,12 +87,6 @@ function submit() {
   notice.value = "";
   void send();
   focus();
-}
-
-function onKey(event: KeyboardEvent) {
-  if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) return;
-  event.preventDefault();
-  submit();
 }
 
 async function attach(kind: "file" | "logs", suggestion?: string) {
@@ -152,7 +149,9 @@ function finishPreview(add: boolean) {
         <div v-if="!turns.length" class="welcome">
           <span class="mark"><Sparkles :size="24" /></span>
           <h3>有什么可以帮你？</h3>
-          <span v-if="connected">{{ grants === "只读" ? "可查询本机资源，在权限设置中开启管理功能" : "可查询本机资源，修改前由你确认" }}</span>
+          <span v-if="connected">{{ grants === "只读" ? "可查询本机资源，在权限设置中开启管理功能" :
+            approval === "full" ? "当前对话可直接执行已授权的 MCP 操作" :
+            approval === "assist" ? "自动批准常用操作，删除和敏感读取仍需确认" : "可查询本机资源，修改前由你确认" }}</span>
           <span v-else>检查配置、排查日志或编写 Compose 文件</span>
           <div class="suggestions">
             <button v-if="connected" @click="prompt = '列出当前项目和容器，帮我检查哪些服务没有正常运行。'; focus()">
@@ -205,7 +204,10 @@ function finishPreview(add: boolean) {
           <span class="dot" :class="{ ok: connected }" />MCP
           <span>{{ mcp && !useTools ? '已关闭' : grants }}</span>
         </button>
-        <button class="btn-ghost btn-sm" :disabled="busy" @click="emit('openMcp')">权限设置</button>
+        <button class="btn-ghost btn-icon" aria-label="权限设置" title="MCP 权限设置" :disabled="busy" @click="emit('openMcp')">
+          <Settings2 :size="14" />
+        </button>
+        <AiApprovalMenu v-if="connected" v-model="approval" :disabled="busy" />
       </div>
       <div class="composer">
         <div v-if="attachment" class="attached">
@@ -214,8 +216,7 @@ function finishPreview(add: boolean) {
           </button>
           <button class="btn-ghost btn-icon" aria-label="移除附件" @click="attachment = undefined"><X :size="13" /></button>
         </div>
-        <textarea ref="input" v-model="prompt" aria-label="提问" placeholder="输入问题，Shift + Enter 换行"
-          maxlength="16000" rows="3" @keydown="onKey" />
+        <AiPromptInput ref="input" v-model="prompt" :turns="turns" :project="projectName" :file="fileName" @submit="submit" />
         <div class="controls">
           <button class="btn-ghost btn-icon" aria-label="附加当前文件" :title="fileAvailable ? '附加 ' + fileName : '先打开 YAML 或 Dockerfile'"
             :disabled="!fileAvailable || loading || busy" @click="attach('file')"><FileCode2 :size="15" /></button>
@@ -270,8 +271,8 @@ article { margin-bottom: 24px; }
 .subtle, .waiting { font-size: 12px; color: #a9afb9; }
 .mcp-row, .tool-step { display: flex; align-items: center; font-size: 12px; gap: 6px; color: #a8b2c0; }
 .mcp-row { justify-content: space-between; padding: 5px 9px 0; }
-.mcp-row button:first-child { min-width: 0; }
-.mcp-row button:last-child { color: #94bafa; }
+.mcp-row button:first-child { min-width: 0; margin-right: auto; }
+.mcp-row .btn-icon { flex: none; color: #94bafa; }
 .mcp-row button span:last-child { overflow: hidden; text-overflow: ellipsis; }
 .tool-step { margin: 4px 0 8px; padding: 6px 9px; background: #24272c; border-radius: 6px; }
 .tool-step span { margin-left: auto; color: #e2b977; }
@@ -280,8 +281,6 @@ article { margin-bottom: 24px; }
 .notice { font-size: 12px; padding: 4px 13px 0; color: #c4d7f7; }
 .composer { padding: 7px; background: #232529; border: 1px solid #444850; margin: 10px 12px 12px; border-radius: 11px; }
 .composer:focus-within { border-color: #5478b5; }
-.composer textarea { display: block; width: 100%; min-height: 63px; max-height: 25vh; field-sizing: content; resize: none; padding: 4px 5px 8px; line-height: 1.6; background: transparent; border: 0; color: #e1e4eb; }
-.composer textarea::placeholder { color: #9399a4; }
 .controls { gap: 2px; }
 .controls button { flex-shrink: 0; }
 .controls .model { flex-shrink: 1; min-width: 0; padding: 0 6px; color: #b5c5e0; }

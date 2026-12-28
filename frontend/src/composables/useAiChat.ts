@@ -1,6 +1,6 @@
 import { computed, onBeforeUnmount, ref, shallowRef } from "vue";
 import { Channel, invoke } from "@tauri-apps/api/core";
-import { aiTarget, chatMessages, readAiSettings, type AiSettings, type Attachment, type ToolStep, type Turn } from "../utils/ai";
+import { aiTarget, chatMessages, readAiSettings, type AiSettings, type ApprovalMode, type Attachment, type ToolStep, type Turn } from "../utils/ai";
 import type { McpStatus } from "../utils/mcp";
 import { batchText } from "../utils/aiStream";
 
@@ -8,6 +8,7 @@ export function useAiChat(connection: () => McpStatus | null, changed: () => voi
   const settings = shallowRef(readAiSettings());
   const target = computed(() => aiTarget(settings.value));
   const turns = ref<Turn[]>([]);
+  const approval = shallowRef<ApprovalMode>("ask");
   const prompt = ref("");
   const attachment = shallowRef<Attachment>();
   const active = shallowRef("");
@@ -17,11 +18,13 @@ export function useAiChat(connection: () => McpStatus | null, changed: () => voi
   function reset() {
     if (busy.value) return;
     turns.value = [];
+    approval.value = "ask";
     prompt.value = "";
     attachment.value = undefined;
   }
 
   function configure(next: AiSettings) {
+    approval.value = "ask";
     if (target.value.baseUrl !== aiTarget(next).baseUrl) reset();
     settings.value = next;
   }
@@ -51,7 +54,8 @@ export function useAiChat(connection: () => McpStatus | null, changed: () => voi
       if (part.phase === "done" && ["container_action","compose_action","pull_image","remove_resource"].includes(part.name)) changed();
     };
     try {
-      const input = { requestId: id, ...target.value, messages: chatMessages(turns.value), mcp: connection() };
+      const mcp = connection();
+      const input = { requestId: id, ...target.value, messages: chatMessages(turns.value), mcp, approval: mcp ? approval.value : "ask" };
       await invoke("ai_chat", { input, output });
     } catch (e) {
       if (!turn.stopped) turn.error = String(e);
@@ -88,5 +92,5 @@ export function useAiChat(connection: () => McpStatus | null, changed: () => voi
   }
 
   onBeforeUnmount(() => { if (busy.value) void stop(); });
-  return { settings, target, turns, prompt, attachment, busy, send, stop, reset, configure, retry };
+  return { settings, target, turns, prompt, attachment, approval, busy, send, stop, reset, configure, retry };
 }

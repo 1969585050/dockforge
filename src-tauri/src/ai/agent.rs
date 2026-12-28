@@ -46,6 +46,23 @@ impl<'a> Tools<'a> {
         })
     }
 
+    pub fn approved_image_removal(&self, call: &ToolCall) -> bool {
+        let Some(turn) = &self.connection.turn else {
+            return false;
+        };
+        if call.name != "remove_resource" {
+            return false;
+        }
+        let Ok(args) = serde_json::from_str::<Value>(&call.arguments) else {
+            return false;
+        };
+        args["kind"] == "image"
+            && args["target"] == args["confirm_target"]
+            && args["target"]
+                .as_str()
+                .is_some_and(|id| turn.allows_image(id) || turn.automatic("remove_resource"))
+    }
+
     pub async fn execute(
         &self,
         call: &ToolCall,
@@ -79,8 +96,7 @@ impl<'a> Tools<'a> {
             phase,
         };
         send(event("running"))?;
-        // Only metadata can be shared automatically. Desktop actions and resource deletion
-        // have their own confirmation at the point of execution, including for external clients.
+        // 桌面操作和资源删除在对应处理器内单独审批，保持外部客户端的权限边界。
         let automatic = matches!(
             call.name.as_str(),
             "list_projects"
@@ -96,7 +112,16 @@ impl<'a> Tools<'a> {
         );
         if !automatic {
             let app = self.connection.app.as_ref().ok_or("无法获取本机确认")?;
-            if let Err(error) = desktop::request(app, &call.name, &args, false).await {
+            if let Err(error) = desktop::request(
+                app,
+                &call.name,
+                &args,
+                false,
+                self.connection.turn.as_ref(),
+                0,
+            )
+            .await
+            {
                 send(event("declined"))?;
                 return Err(error);
             }

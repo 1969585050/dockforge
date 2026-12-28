@@ -17,7 +17,7 @@ use tokio::{net::TcpListener, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
-use super::{McpStatus, McpTools};
+use super::{approval::AiTurn, McpStatus, McpTools};
 
 /// One desktop listener. All MCP requests share the same management lock.
 pub(super) struct HttpServer {
@@ -31,6 +31,7 @@ pub(super) struct HttpServer {
 #[derive(Clone)]
 pub(crate) struct LocalMcp {
     pub(crate) app: Option<tauri::AppHandle>,
+    pub(crate) turn: Option<AiTurn>,
     router: Router,
     authorization: String,
     cancel: CancellationToken,
@@ -43,7 +44,7 @@ impl LocalMcp {
 
     pub(crate) async fn rpc(&self, method: &str, params: Value) -> Result<Value, String> {
         let body = json!({"jsonrpc":"2.0","id":1,"method":method,"params":params});
-        let request = Request::post("/mcp")
+        let mut request = Request::post("/mcp")
             .header("host", "127.0.0.1")
             .header("accept", "application/json, text/event-stream")
             .header("content-type", "application/json")
@@ -51,6 +52,12 @@ impl LocalMcp {
             .header(AUTHORIZATION, &self.authorization)
             .body(axum::body::Body::from(body.to_string()))
             .map_err(|_| "无法创建 MCP 请求")?;
+        if let Some(turn) = &self.turn {
+            if turn.cancelled.is_cancelled() {
+                return Err("本轮授权已结束".into());
+            }
+            request.extensions_mut().insert(turn.clone());
+        }
         let response = self.router.clone().oneshot(request).await.unwrap();
         if !response.status().is_success() {
             return Err(format!(
@@ -131,6 +138,7 @@ impl HttpServer {
         let shutdown = cancel.clone().cancelled_owned();
         let local = LocalMcp {
             app: desktop,
+            turn: None,
             router: app.clone(),
             authorization,
             cancel,
