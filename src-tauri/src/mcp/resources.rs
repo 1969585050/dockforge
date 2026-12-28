@@ -1,4 +1,4 @@
-use dockforge_core::{ContainerInfo, DockForgeError, ImageInfo};
+use dockforge_core::{ContainerInfo, DockForgeError, ImageInfo, NetworkInfo};
 use dockforge_docker::DockerEngine;
 use rmcp::{
     handler::server::wrapper::Parameters, model::CallToolResult, schemars, service::RequestContext,
@@ -55,9 +55,64 @@ enum Resource {
 struct RemoveResource {
     kind: Resource,
     /// Full image ID (sha256:...), volume name or full network ID from the respective list tool.
+    /// Built-in chat may also repeat one unique network name from this turn's list_networks.
     target: String,
     /// Repeat the exact target to confirm removal of one resource.
     confirm_target: String,
+}
+
+fn listed_network<'a>(
+    networks: &'a [NetworkInfo],
+    value: &str,
+) -> dockforge_core::Result<&'a NetworkInfo> {
+    let mut matches = networks.iter().filter(|n| n.id == value || n.name == value);
+    let network = matches.next().ok_or_else(|| {
+        DockForgeError::InvalidInput(
+            "请先在本轮查询网络，再使用列表中的完整网络名或完整 ID，不能使用短 ID".into(),
+        )
+    })?;
+    if network.id.is_empty() || matches.next().is_some() {
+        return Err(DockForgeError::InvalidInput(
+            "网络名不唯一，请使用完整网络 ID".into(),
+        ));
+    }
+    if matches!(network.name.as_str(), "bridge" | "host" | "none") {
+        return Err(DockForgeError::InvalidInput(
+            "不能删除 Docker 内置网络".into(),
+        ));
+    }
+    Ok(network)
+}
+
+impl RemoveResource {
+    fn resolve(&self, turn: Option<&AiTurn>) -> dockforge_core::Result<(String, Option<String>)> {
+        if self.target.trim().is_empty() || self.confirm_target.trim().is_empty() {
+            return Err(DockForgeError::InvalidInput(
+                "删除目标 target 和确认项 confirm_target 均不能为空".into(),
+            ));
+        }
+        // 仅内置对话可按本轮查询结果解析名字。跨轮、外部 MCP 和其他资源不做名称转换。
+        if let (Resource::Network, Some(turn)) = (&self.kind, turn) {
+            let networks = turn
+                .listed_networks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let target = listed_network(&networks, &self.target)?;
+            let confirm = listed_network(&networks, &self.confirm_target)?;
+            if target.id != confirm.id {
+                return Err(DockForgeError::InvalidInput(
+                    "target 与 confirm_target 指向不同网络。每次只删除一个网络，请分开确认".into(),
+                ));
+            }
+            return Ok((target.id.clone(), Some(target.name.clone())));
+        }
+        if self.target != self.confirm_target {
+            return Err(DockForgeError::InvalidInput(
+                "target 与 confirm_target 必须填写同一个资源的完整标识".into(),
+            ));
+        }
+        Ok((self.target.clone(), None))
+    }
 }
 
 #[tool_router(router = resource_tools, vis = "pub(super)")]
@@ -100,17 +155,14 @@ impl McpTools {
     ) -> CallToolResult {
         reply(
             async {
-                let id = input.target;
-                if id.is_empty() || id != input.confirm_target {
-                    return Err(DockForgeError::InvalidInput("请核对要删除的资源".into()));
-                }
+                let turn = AiTurn::from_context(&ctx);
+                let (id, network_name) = input.resolve(turn)?;
                 let _guard = self.begin_control()?;
                 let app = self
                     .app
                     .as_ref()
                     .ok_or_else(|| DockForgeError::InvalidInput("需要本机确认".into()))?;
                 let docker = DockerEngine::connect_local()?;
-                let turn = AiTurn::from_context(&ctx);
                 let image = matches!(input.kind, Resource::Image);
                 let granted = image && turn.is_some_and(|t| t.allows_image(&id));
                 if !granted {
@@ -125,10 +177,14 @@ impl McpTools {
                     } else {
                         0
                     };
+                    let mut params = json!({"kind":input.kind,"target":id});
+                    if let Some(name) = &network_name {
+                        params["name"] = json!(name);
+                    }
                     let decision = super::desktop::request(
                         app,
                         "remove_resource",
-                        &json!({"kind":input.kind,"target":id}),
+                        &params,
                         false,
                         turn,
                         count,
@@ -175,9 +231,14 @@ impl McpTools {
                     }
                     Resource::Network => {
                         if !docker.list_networks().await?.iter().any(|n| {
-                            n.id == id && !matches!(n.name.as_str(), "bridge" | "host" | "none")
+                            n.id == id
+                                && network_name.as_ref().is_none_or(|name| n.name == *name)
+                                && !matches!(n.name.as_str(), "bridge" | "host" | "none")
                         }) {
                             return Err(missing());
+                        }
+                        if turn.is_some_and(|t| t.cancelled.is_cancelled()) {
+                            return Err(DockForgeError::InvalidInput("本轮授权已结束".into()));
                         }
                         docker.remove_network(&id).await?;
                     }
@@ -187,6 +248,67 @@ impl McpTools {
             225,
         )
         .await
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn network_removal_resolves_only_one_current_confirmed_identity() {
+    let turn = AiTurn::new(Default::default(), Default::default());
+    let network = |name: &str, id: &str| {
+        serde_json::from_value::<NetworkInfo>(json!({
+            "id":id, "shortId":"short", "name":name, "driver":"bridge", "scope":"local", "internal":false
+        })).unwrap()
+    };
+    let request = |target: &str, confirm: &str| RemoveResource {
+        kind: Resource::Network,
+        target: target.into(),
+        confirm_target: confirm.into(),
+    };
+    let name = "project-a_default";
+    let other = "project-b_default";
+    let id = "a".repeat(64);
+    let input = request(name, &id);
+    assert!(input.resolve(None).is_err());
+    assert!(input.resolve(Some(&turn)).is_err());
+    *turn.listed_networks.lock().unwrap() = vec![
+        network(name, &id),
+        network(other, "other-id"),
+        network("bridge", "builtin"),
+    ];
+    for item in [
+        input,
+        request(name, name),
+        request(&id, &id),
+        request(&id, name),
+    ] {
+        assert_eq!(
+            item.resolve(Some(&turn.clone())).unwrap(),
+            (id.clone(), Some(name.to_owned()))
+        );
+    }
+    for bad in [
+        request(name, other),
+        request("short", "short"),
+        request(name, ""),
+        request("builtin", "bridge"),
+    ] {
+        assert!(bad.resolve(Some(&turn)).is_err());
+    }
+    turn.listed_networks
+        .lock()
+        .unwrap()
+        .push(network(name, "another-id"));
+    assert!(request(name, name).resolve(Some(&turn)).is_err());
+    assert!(request(&id, &id).resolve(Some(&turn)).is_ok());
+    let next = AiTurn::new(Default::default(), Default::default());
+    assert!(request(name, name).resolve(Some(&next)).is_err());
+    for kind in [Resource::Volume, Resource::Image] {
+        let resource = RemoveResource {
+            kind,
+            ..request(name, &id)
+        };
+        assert!(resource.resolve(Some(&turn)).is_err());
     }
 }
 

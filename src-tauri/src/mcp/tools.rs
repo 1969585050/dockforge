@@ -3,12 +3,13 @@ use std::{future::Future, path::PathBuf, time::Duration};
 use dockforge_core::{DockForgeError, Result};
 use dockforge_docker::DockerEngine;
 use rmcp::{
-    handler::server::wrapper::Parameters, model::CallToolResult, schemars, tool, tool_router,
+    handler::server::wrapper::Parameters, model::CallToolResult, schemars, service::RequestContext,
+    tool, tool_router, RoleServer,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::McpTools;
+use super::{approval::AiTurn, McpTools};
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -181,10 +182,18 @@ impl McpTools {
 
     /// List local Docker networks, drivers and Compose projects.
     #[tool(annotations(read_only_hint = true))]
-    async fn list_networks(&self) -> CallToolResult {
+    async fn list_networks(&self, ctx: RequestContext<RoleServer>) -> CallToolResult {
         reply(
             async {
-                Ok(json!({ "networks": DockerEngine::connect_local()?.list_networks().await? }))
+                let networks = DockerEngine::connect_local()?.list_networks().await?;
+                let result = json!({ "networks": networks });
+                if let Some(turn) = AiTurn::from_context(&ctx) {
+                    *turn
+                        .listed_networks
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = networks;
+                }
+                Ok(result)
             },
             20,
         )

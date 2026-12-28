@@ -1,8 +1,9 @@
 use std::{
     collections::HashSet,
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
 };
 
+use dockforge_core::NetworkInfo;
 use rmcp::{service::RequestContext, RoleServer};
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
@@ -22,6 +23,7 @@ pub(crate) struct AiTurn {
     mode: ApprovalMode,
     pub(crate) cancelled: CancellationToken,
     images: Arc<OnceLock<HashSet<String>>>,
+    pub(super) listed_networks: Arc<Mutex<Vec<NetworkInfo>>>,
 }
 
 impl AiTurn {
@@ -30,6 +32,7 @@ impl AiTurn {
             mode,
             cancelled,
             images: Arc::default(),
+            listed_networks: Arc::default(),
         }
     }
 

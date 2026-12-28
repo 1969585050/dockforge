@@ -81,6 +81,8 @@ Git 和工作区共用 `desktop_actions` 与 `desktop_action` 两个入口。全
 | `pull_image` | 需要资源管理权限。传入一个镜像引用 `image`，如 `nginx:alpine` |
 | `remove_resource` | 需要资源管理权限。选择 `kind` 为 `image`、`volume` 或 `network`。在 `target` 和 `confirm_target` 中重复完整镜像 ID、卷名或完整网络 ID。需本机确认，默认不强制删除 |
 
+内置 AI 删除网络时先在本轮调用 `list_networks`，然后每个网络分别调用一次 `remove_resource`。两个参数也可以重复填写列表中唯一的网络名。DockForge 按完整 ID 核对同一网络，审批时显示名称和 ID，删除前再次检查。短 ID、重名和不一致的目标会被拒绝。外部 MCP 客户端仍需重复填写完整网络 ID。
+
 使用 `compose_action` 前，先用 `get_project` 核对项目和 `summary.composeFiles`。下例仅针对 `demo` 项目的 `api` 服务，省略 `service` 时操作整个项目。
 
 ```json
