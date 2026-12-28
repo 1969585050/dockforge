@@ -594,6 +594,20 @@ pub async fn export_images(
 }
 
 #[tauri::command]
+pub async fn load_image_archive(
+    path: PathBuf,
+    progress: tauri::ipc::Channel<u64>,
+) -> Result<(), String> {
+    DockerEngine::connect_local()
+        .map_err(|e| e.to_string())?
+        .load_archive(&path, move |bytes| {
+            let _ = progress.send(bytes);
+        })
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub async fn remove_image(id: String, force: Option<bool>) -> Result<(), String> {
     let engine = DockerEngine::connect_local().map_err(|e| e.to_string())?;
     engine

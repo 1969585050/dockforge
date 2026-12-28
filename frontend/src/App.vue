@@ -209,6 +209,7 @@ function toggleSidebar(panel: Sidebar) {
 const previewPath = shallowRef("");
 const NetworkTopology = defineAsyncComponent(() => import("./components/NetworkTopology.vue"));
 const networkTopology = useTemplateRef<InstanceType<typeof NetworkTopology>>("networkTopology");
+const imageLibrary = useTemplateRef<InstanceType<typeof ImageLibrary>>("imageLibrary");
 const NetworkConnectionDialog = defineAsyncComponent(() => import("./components/NetworkConnectionDialog.vue"));
 const networkDrop = shallowRef<NetworkDrop>();
 const creatingNetwork = shallowRef(false);
@@ -771,7 +772,12 @@ function isPointInMainStage(position: { x: number; y: number }): boolean {
   return x >= bounds.left && x < bounds.right && y >= bounds.top && y < bounds.bottom;
 }
 
+function droppingImages(inMainStage: boolean) {
+  return inMainStage && activeView.value === "images" && !showingDiff.value;
+}
+
 function computeDropLabel(inMainStage: boolean): string {
+  if (droppingImages(inMainStage)) return "松开鼠标，确认加载 Docker 镜像归档";
   if (inMainStage && selectedStackName.value) {
     return `松开鼠标，上传到项目「${selectedStackName.value}」`;
   }
@@ -785,6 +791,11 @@ function extractBaseName(path: string): string {
 
 async function handleNativeDrop(paths: string[], inMainStage: boolean) {
   if (paths.length === 0) return;
+  // 镜像页独立接收归档，避免把大文件写入背景中仍打开的项目。
+  if (droppingImages(inMainStage)) {
+    imageLibrary.value?.requestLoad(paths);
+    return;
+  }
   try {
     const info = await api.classifyDroppedPaths(paths);
     if (info.dirs.length === 0 && info.files.length === 0) {
@@ -1578,7 +1589,7 @@ onBeforeUnmount(() => {
           :busy="containerBusy || taskRunning || gitBusy || !!networkDrop" @connection="networkDrop = $event" @notify="notify"
           @create="creatingNetwork = true" @remove="requestNetworkRemoval"
           @refresh="refresh('docker')" @inspect="inspectResource" />
-        <ImageLibrary v-if="viewTabs.includes('images')" v-show="!showingDiff && activeView === 'images'"
+        <ImageLibrary v-if="viewTabs.includes('images')" ref="imageLibrary" v-show="!showingDiff && activeView === 'images'"
           :overview="imageOverview" :refreshing="activeView === 'images' && refreshing" @refresh="refresh('docker')" @inspect="inspectResource" @notify="notify" />
       </div>
 

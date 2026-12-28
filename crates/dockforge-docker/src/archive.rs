@@ -4,6 +4,93 @@ use dockforge_core::{DockForgeError, ImageInfo, Result};
 
 use futures_util::{Stream, StreamExt};
 use tokio::io::{AsyncWriteExt, BufWriter};
+use tokio_util::io::ReaderStream;
+
+async fn open_archive(path: &Path) -> Result<tokio::fs::File> {
+    let name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    if !path.is_absolute()
+        || ![
+            ".tar",
+            ".tar.gz",
+            ".tgz",
+            ".tar.bz2",
+            ".tar.xz",
+            ".tar.zst",
+            ".tar.zstd",
+        ]
+        .iter()
+        .any(|suffix| name.ends_with(suffix))
+    {
+        return Err(DockForgeError::InvalidInput(
+            "请选择 Docker 镜像归档文件".into(),
+        ));
+    }
+    let metadata = tokio::fs::metadata(path).await?;
+    if !metadata.is_file() || metadata.len() == 0 {
+        return Err(DockForgeError::InvalidInput(
+            "镜像归档必须是非空文件".into(),
+        ));
+    }
+    Ok(tokio::fs::File::open(path).await?)
+}
+
+pub(super) async fn load_archive(
+    docker: &bollard::Docker,
+    path: &Path,
+    mut progress: impl FnMut(u64) + Send + 'static,
+) -> Result<()> {
+    let file = open_archive(path).await?;
+    let size = file.metadata().await?.len();
+    let mut bytes = 0u64;
+    let mut reported = 0;
+    // Bollard 接受字节流，单独保留本地读错误，避免被 Docker 的归档截断提示覆盖。
+    let (failure, mut failed) = tokio::sync::mpsc::channel(1);
+    let input = ReaderStream::with_capacity(file, 256 * 1024).scan((), move |_, block| {
+        std::future::ready(match block {
+            Ok(data) => {
+                bytes += data.len() as u64;
+                if bytes - reported >= 4 * 1024 * 1024 || bytes == size {
+                    progress(bytes);
+                    reported = bytes;
+                }
+                Some(data)
+            }
+            Err(err) => {
+                let _ = failure.try_send(err);
+                None
+            }
+        })
+    });
+    let client = docker
+        .clone()
+        .with_timeout(std::time::Duration::from_secs(3600));
+    let mut events = client.import_image_stream(
+        bollard::image::ImportImageOptions { quiet: true },
+        input,
+        None,
+    );
+    let mut received = false;
+    while let Some(event) = events.next().await {
+        if let Ok(err) = failed.try_recv() {
+            return Err(err.into());
+        }
+        let event = event.map_err(|e| DockForgeError::Docker(format!("加载镜像失败: {e}")))?;
+        if let Some(error) = event.error_detail.and_then(|detail| detail.message) {
+            return Err(DockForgeError::Docker(error));
+        }
+        received |= event.stream.is_some();
+    }
+    if !received {
+        return Err(DockForgeError::Docker(
+            "Docker 未返回镜像加载结果，请刷新检查".into(),
+        ));
+    }
+    Ok(())
+}
 
 // 以容器实际使用的镜像 ID 为准，避免同名标签更新后误打包新版。
 pub(super) fn image_refs<'a>(ids: &[String], images: &'a [ImageInfo]) -> Result<Vec<&'a str>> {
@@ -85,6 +172,21 @@ pub(super) async fn write_archive<B: AsRef<[u8]>, E: std::fmt::Display>(
 mod tests {
     use super::*;
     use futures_util::stream;
+
+    #[tokio::test]
+    async fn rejects_non_archives_before_contacting_docker() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("empty.tar");
+        std::fs::write(&path, []).unwrap();
+        assert!(open_archive(&path).await.is_err());
+        let dir = temp.path().join("directory.tar");
+        std::fs::create_dir(&dir).unwrap();
+        assert!(open_archive(&dir).await.is_err());
+        let text = temp.path().join("compose.yaml");
+        std::fs::write(&text, b"services:").unwrap();
+        assert!(open_archive(&text).await.is_err());
+        assert!(open_archive(Path::new("relative.tar")).await.is_err());
+    }
 
     fn image(id: &str, tags: &[&str]) -> ImageInfo {
         ImageInfo {

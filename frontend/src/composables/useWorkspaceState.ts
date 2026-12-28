@@ -19,6 +19,7 @@ function defaults() {
     editor: { project: "", file: "", nested: [] as string[] },
     viewTabs: [] as DockerView[],
     activeView: null as DockerView | null,
+    imageGrid: false,
     wrapLines: false,
     splitDiff: true,
     gitPreview: null as { path: string; head: string; branch: string | null } | null,
@@ -49,7 +50,7 @@ function selection(item?: ServiceSelection): ServiceSelection {
 export function restoreWorkspace(raw: Partial<Workspace> | null) {
   const state = defaults();
   if (!raw) return state;
-  for (const name of ["aiOpen", "showHistory", "dockerExpanded", "wrapLines", "splitDiff", "gitConsole", "gitLeft", "gitRight"] as const) {
+  for (const name of ["aiOpen", "showHistory", "dockerExpanded", "imageGrid", "wrapLines", "splitDiff", "gitConsole", "gitLeft", "gitRight"] as const) {
     if (typeof raw[name] === "boolean") state[name] = raw[name];
   }
   if (raw.sidebar === null || raw.sidebar === "commit") state.sidebar = raw.sidebar;

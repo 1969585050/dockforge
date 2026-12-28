@@ -176,6 +176,15 @@ export const api = {
     progress.onmessage = report;
     return invoke<string | null>("export_images", { imageIds, name, progress });
   },
+  loadImageArchive(path: string, report: (bytes: number) => void) {
+    const progress = new Channel<number>();
+    progress.onmessage = report;
+    return invoke<void>("load_image_archive", { path, progress });
+  },
+  pickImageArchives: () => open({
+    title: "加载 Docker 镜像归档", multiple: true, directory: false,
+    filters: [{ name: "Docker 镜像归档", extensions: ["tar", "tgz", "gz", "bz2", "xz", "zst", "zstd"] }],
+  }),
   removeImage: (id: string, force = false) => invoke<void>("remove_image", { id, force }),
   removeVolume: (name: string, force = false) => invoke<void>("remove_volume", { name, force }),
   updateNetworkConnection: (request: NetworkConnectionRequest) => invoke<boolean>("update_network_connection", { request }),

@@ -19,7 +19,7 @@ describe("layout utilities", () => {
 
   it("恢复工作区和当前文件，过滤越界路径和未知标签，按资源重建服务标签标识", () => {
     const state = restoreWorkspace({
-      sidebar: null, aiOpen: true, showHistory: true, consoleActiveTab: "dashboard",
+      sidebar: null, aiOpen: true, showHistory: true, imageGrid: true, consoleActiveTab: "dashboard",
       service: { kind: "compose", project: "app" },
       serviceTabs: [{ key: "other", label: "web", selection: { kind: "container", id: "abc" } }],
       editor: { project: "C:/app", file: "conf/app.yml", nested: ["conf/app.yml", "conf/app.yml", "../token", "C:/test", "a\\bad", "/outside"] },
@@ -28,7 +28,7 @@ describe("layout utilities", () => {
       gitSizes: { left: 32, right: 400, files: 50 },
     });
     expect(state).toMatchObject({
-      sidebar: null, aiOpen: true, showHistory: true, consoleActiveTab: "dashboard",
+      sidebar: null, aiOpen: true, showHistory: true, imageGrid: true, consoleActiveTab: "dashboard",
       service: { kind: "compose", project: "app" }, serviceTabs: [{ key: "container:abc", label: "web" }],
       editor: { project: "C:/app", file: "conf/app.yml", nested: ["conf/app.yml"] },
       folders: ["app/", "app/conf"], viewTabs: ["networks"], activeView: null,

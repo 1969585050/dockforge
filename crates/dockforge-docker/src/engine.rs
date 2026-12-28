@@ -374,13 +374,22 @@ impl DockerEngine {
         crate::archive::write_archive(path, self.client.export_images(&refs), progress).await
     }
 
+    pub async fn load_archive(
+        &self,
+        path: &std::path::Path,
+        progress: impl FnMut(u64) + Send + 'static,
+    ) -> Result<()> {
+        crate::archive::load_archive(&self.client, path, progress).await
+    }
+
     pub async fn remove_image(&self, id: &str, force: bool) -> Result<()> {
         self.client
             .remove_image(
                 id,
                 Some(RemoveImageOptions {
                     force,
-                    noprune: false,
+                    // 普通删除仅处理选中的 ID，保留未选中的无标签父镜像。
+                    noprune: !force,
                 }),
                 None,
             )
@@ -602,6 +611,54 @@ mod tests {
     async fn respond(mut socket: TcpStream, status: u16, body: &str) {
         let response = format!("HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
         socket.write_all(response.as_bytes()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn ordinary_image_removal_does_not_force_or_prune_parents() {
+        let (engine, listener) = local_fixture().await;
+        let server = async {
+            let (head, socket) = request(&listener).await;
+            let line = head.lines().next().unwrap();
+            assert!(line.starts_with("DELETE ") && line.contains("/images/selected?"));
+            assert!(line.contains("force=false") && line.contains("noprune=true"));
+            respond(socket, 409, r#"{"message":"image in use"}"#).await;
+        };
+        let (_, result) = tokio::join!(server, engine.remove_image("selected", false));
+        assert!(result.unwrap_err().to_string().contains("image in use"));
+    }
+
+    #[tokio::test]
+    async fn archive_load_streams_to_local_engine_and_handles_daemon_errors() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("镜像 包.TAR.GZ");
+        std::fs::write(&path, b"image-fixture").unwrap();
+        for (body, success) in [
+            (r#"{"stream":"Loaded image: demo:1\n"}"#, true),
+            (r#"{"error":"bad manifest"}"#, false),
+            (r#"{"errorDetail":{"message":"bad archive"}}"#, false),
+            ("", false),
+        ] {
+            let (engine, listener) = local_fixture().await;
+            let server = async {
+                let (head, mut socket) = request(&listener).await;
+                assert!(head.starts_with("POST ") && head.contains("/images/load?"));
+                let mut data = head.into_bytes();
+                while !data.ends_with(b"\r\n0\r\n\r\n") {
+                    assert!(socket.read_buf(&mut data).await.unwrap() > 0);
+                }
+                assert!(String::from_utf8(data).unwrap().contains("image-fixture"));
+                respond(socket, 200, body).await;
+            };
+            let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+            let upload = engine.load_archive(&path, move |bytes| tx.try_send(bytes).unwrap());
+            let (_, result) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                tokio::join!(server, upload)
+            })
+            .await
+            .unwrap();
+            assert_eq!(result.is_ok(), success, "{result:?}");
+            assert_eq!(rx.try_recv().unwrap(), 13);
+        }
     }
 
     #[derive(PartialEq, Eq, Clone, Copy)]
