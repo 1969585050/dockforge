@@ -70,6 +70,13 @@ export function useAiChat(connection: () => McpStatus | null, changed: () => voi
     settings.value = next;
   }
 
+  function skipQuestion(skipped: boolean) {
+    const turn = turns.value.at(-1);
+    if (busy.value || !turn?.options?.length) return;
+    turn.skipped = skipped;
+    saveHistory();
+  }
+
   async function send() {
     if (busy.value || !prompt.value.trim()) return;
     const id = crypto.randomUUID();
@@ -146,5 +153,5 @@ export function useAiChat(connection: () => McpStatus | null, changed: () => voi
     window.removeEventListener("pagehide", interrupt);
     interrupt();
   });
-  return { settings, target, turns, prompt, attachment, approval, busy, send, stop, reset, configure, retry };
+  return { settings, target, turns, prompt, attachment, approval, busy, send, stop, reset, configure, retry, skipQuestion };
 }

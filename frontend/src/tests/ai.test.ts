@@ -4,7 +4,7 @@ import { useAiApproval } from "../composables/useAiChat";
 import type { McpStatus } from "../utils/mcp";
 import { aiTarget, canAttachFile, chatMessages, previewText, type Turn } from "../utils/ai";
 import { clampAiWidth, clampSidebarWidth, PANEL_GAP, RAIL_WIDTH } from "../utils/layout";
-import { promptSuggestions, replyChoices } from "../utils/promptSuggestions";
+import { promptSuggestions, replyChoices, replyQuestion } from "../utils/promptSuggestions";
 import { readAiHistory, saveAiHistory } from "../utils/aiHistory";
 
 describe("AI 确认和刷新恢复", () => {
@@ -68,19 +68,48 @@ describe("AI 确认和刷新恢复", () => {
     expect(replyChoices("操作哪一个？\n可选回复：token=secret｜取消").options).toEqual([]);
   });
 
+  it("问题卡只抽出末行问句，保留表格与完整的模型上下文", () => {
+    const body = "| 服务 | 状态 |\r\n|---|---|\r\n| redis | healthy |";
+    const title = "要重启哪个服务？";
+    const options = ["仅重启 API，保留缓存和数据库连接配置，并等待已有请求结束后再重建应用容器，其他服务保持运行。", "仅重启缓存", "取消"];
+    const answer = body + "\r\n\r\n" + title + "\r\n可选回复：" + options.join("｜");
+    const turn = { question: "排查服务", ...replyChoices(answer) };
+    expect(replyQuestion(turn)).toEqual({ title, body, options });
+    expect(chatMessages([turn, { question: options[0], answer: "" }])[1].content)
+      .toBe(body + "\r\n\r\n" + title + "\n可选回复：" + options.join("｜"));
+    expect(replyQuestion({ ...turn, answer: title })).toMatchObject({ title, body: "" });
+    const table = "| 服务 | 状态 |\n|---|---|\n| api | 待检查？ |";
+    expect(replyQuestion({ ...turn, answer: table })?.body).toBe(table);
+  });
+
+  it("未闭合的示例和无效选项不触发回答卡，跳过及中断的回复也不提示", () => {
+    const text = "请确认是否继续？\n可选回复：确认｜取消";
+    expect(replyChoices("~~~md\n" + text).options).toEqual([]);
+    expect(replyChoices("\x60\x60\x60txt\n\n请确认是否继续？").options).toEqual([]);
+    expect(replyChoices("~~~md\n内容\n~~~\n" + text).options).toEqual(["确认", "取消"]);
+    expect(replyChoices(text.replace("确认｜", "token=secret｜")).options).toEqual([]);
+    expect(replyChoices(text.replace("确认｜", "a".repeat(101) + "｜")).options).toEqual([]);
+    const turn = { question: "检查项目", ...replyChoices(text) };
+    expect(replyQuestion({ ...turn, skipped: true })).toBeUndefined();
+    expect(replyQuestion({ ...turn, stopped: true })).toBeUndefined();
+    expect(replyQuestion({ ...turn, error: "中断" })).toBeUndefined();
+  });
+
   it("恢复历史和选项，隔离模型接口，排除附件、凭据和中断回复的上下文", () => {
     let raw = "";
     vi.stubGlobal("sessionStorage", {
       getItem: () => raw, setItem: (_: string, value: string) => { raw = value; }, removeItem: () => { raw = ""; },
     });
     saveAiHistory("one", [
-      { question: "查看", attachment: { name: "a.yml", text: "private-file" }, answer: "请确认", options: ["确认", "取消"] },
+      { question: "查看", attachment: { name: "a.yml", text: "private-file" }, answer: "请确认", options: ["确认", "取消"], skipped: true },
       { question: "password=private-key", answer: "partial", steps: [{ id: "x", name: "list_networks", phase: "running" }] },
     ], true);
     expect(raw).not.toMatch(/private-file|private-key/);
     expect(readAiHistory("two")).toEqual([]);
     const history = readAiHistory("one");
     expect(history[0].options).toEqual(["确认", "取消"]);
+    expect(history[0].skipped).toBe(true);
+    expect(replyQuestion(history[0])).toBeUndefined();
     expect(history[1]).toMatchObject({ stopped: true, steps: [{ phase: "error" }] });
     const messages = chatMessages([...history, { question: "继续", answer: "" }]);
     expect(messages[1].content).toContain("确认｜取消");

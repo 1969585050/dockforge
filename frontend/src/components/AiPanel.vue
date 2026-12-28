@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onActivated, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from "vue";
 import {
-  ArrowUp, ChevronDown, Copy, FileCode2, FileText, Logs, MessageSquarePlus, PanelRightClose,
+  ArrowUp, ChevronDown, CircleHelp, Copy, FileCode2, FileText, Logs, MessageSquarePlus, PanelRightClose,
   Paperclip, Plug, RotateCcw, Settings2, Sparkles, Square, X,
 } from "lucide-vue-next";
 import { api } from "../api/tauri";
@@ -9,6 +9,7 @@ import { useAiChat } from "../composables/useAiChat";
 import type { TaskLogEvent } from "../types/dockforge";
 import { canAttachFile, previewText, toolLabel, type Attachment } from "../utils/ai";
 import type { McpStatus } from "../utils/mcp";
+import { replyQuestion } from "../utils/promptSuggestions";
 import AiReply from "./AiReply.vue";
 import AiApprovalMenu from "./AiApprovalMenu.vue";
 import AiPromptInput from "./AiPromptInput.vue";
@@ -33,8 +34,13 @@ const grants = computed(() => {
     mcp.allowGit && "Git", mcp.allowDesktop && "工作区"].filter(Boolean).join(" · ") || "只读";
 });
 const phases = { running: "调用中", done: "已完成", declined: "已取消", error: "未完成" };
-const { settings, target, turns, prompt, attachment, approval, busy, send, stop, reset, configure, retry } =
+const { settings, target, turns, prompt, attachment, approval, busy, send, stop, reset, configure, retry, skipQuestion } =
   useAiChat(() => connected.value ? props.mcp : null, () => emit("changed"));
+const latest = computed(() => turns.value.at(-1));
+const collapsed = shallowRef(false);
+watch(latest, () => { collapsed.value = false; });
+const question = computed(() => busy.value || collapsed.value ? undefined : replyQuestion(latest.value));
+const questionOnly = computed(() => question.value && !question.value.body ? latest.value : undefined);
 const editing = shallowRef(!!props.settingsRequest);
 watch(() => props.settingsRequest, () => { if (!busy.value) editing.value = true; });
 const preview = ref<Attachment>();
@@ -85,6 +91,20 @@ function submit() {
   follow = true;
   notice.value = "";
   void send();
+  focus();
+}
+
+function dismiss(skip: boolean) {
+  if (skip) {
+    if (question.value?.options.includes(prompt.value)) prompt.value = "";
+    skipQuestion(true);
+  } else collapsed.value = true;
+  focus();
+}
+
+function reopen() {
+  collapsed.value = false;
+  skipQuestion(false);
   focus();
 }
 
@@ -175,15 +195,17 @@ function finishPreview(add: boolean) {
             <span v-if="turn.attachment"><Paperclip :size="12" />{{ turn.attachment.name }}</span>
             {{ turn.question }}
           </div>
-          <div class="byline">
+          <div v-if="turn !== questionOnly || turn.steps?.length" class="byline">
             <Sparkles :size="14" class="spark" /> DockForge
-            <button v-if="turn.answer" class="btn-icon btn-ghost" title="复制回复" aria-label="复制回复"
+            <button v-if="turn.answer && turn !== questionOnly" class="btn-icon btn-ghost" title="复制回复" aria-label="复制回复"
               @click="copy(turn.answer)"><Copy :size="13" /></button>
           </div>
           <div v-for="step in turn.steps" :key="step.id" class="tool-step" :class="step.phase">
             <Plug :size="13" />{{ toolLabel(step.name) }}<span>{{ phases[step.phase] }}</span>
           </div>
-          <AiReply v-if="turn.answer" :answer="turn.answer" @copy="copy" />
+          <AiReply v-if="turn.answer && turn !== questionOnly" :answer="turn === latest && question ? question.body : turn.answer" @copy="copy" />
+          <button v-if="turn === latest && !busy && !question && turn.options?.length && !turn.error && !turn.stopped"
+            class="btn-ghost btn-sm reopen" @click="reopen"><CircleHelp :size="14" />{{ turn.skipped ? "重新回答" : "展开问题" }}</button>
           <div v-if="turn.error" class="error" role="alert">{{ turn.error }}</div>
           <span v-else-if="turn.stopped" class="subtle">已停止生成</span>
           <span v-else-if="busy && !turn.answer && i === turns.length - 1" class="waiting" role="status">正在思考…</span>
@@ -208,7 +230,7 @@ function finishPreview(add: boolean) {
         </button>
         <AiApprovalMenu v-if="connected" v-model="approval" :disabled="busy" />
       </div>
-      <div class="composer">
+      <div class="composer" :class="{ answering: question }">
         <div v-if="attachment" class="attached">
           <button class="btn-ghost btn-sm" title="预览附件" @click="preview = { ...attachment }">
             <Paperclip :size="12" /><span>{{ attachment.name }}</span>
@@ -216,7 +238,7 @@ function finishPreview(add: boolean) {
           <button class="btn-ghost btn-icon" aria-label="移除附件" @click="attachment = undefined"><X :size="13" /></button>
         </div>
         <AiPromptInput ref="input" v-model="prompt" :turns="turns" :project="projectName" :file="fileName"
-          :choices="!busy ? turns.at(-1)?.options : undefined" @submit="submit" />
+          :question="question" :loading="loading" @submit="submit" @dismiss="dismiss" @copy="copy" />
         <div class="controls">
           <button class="btn-ghost btn-icon" aria-label="附加当前文件" :title="fileAvailable ? '附加 ' + fileName : '先打开 YAML 或 Dockerfile'"
             :disabled="!fileAvailable || loading || busy" @click="attach('file')"><FileCode2 :size="15" /></button>
@@ -228,7 +250,7 @@ function finishPreview(add: boolean) {
           <button v-if="busy" class="send" title="停止生成" aria-label="停止生成" @click="stop">
             <Square :size="12" fill="currentColor" />
           </button>
-          <button v-else class="send" title="发送 (Enter)" aria-label="发送" :disabled="!prompt.trim() || loading" @click="submit">
+          <button v-else-if="!question" class="send" title="发送 (Enter)" aria-label="发送" :disabled="!prompt.trim() || loading" @click="submit">
             <ArrowUp :size="17" />
           </button>
         </div>
@@ -268,6 +290,7 @@ article { margin-bottom: 24px; }
 .error, .preview, .notice { overflow-wrap: anywhere; line-height: 1.65; }
 .error { color: #f5aaa4; }
 .retry { margin-top: 5px; color: #91baff; }
+.reopen { margin-top: 9px; border-color: var(--border-strong); color: #b6d2ff; }
 .subtle, .waiting { font-size: 12px; color: #a9afb9; }
 .mcp-row, .tool-step { display: flex; align-items: center; font-size: 12px; gap: 6px; color: #a8b2c0; }
 .mcp-row { justify-content: space-between; padding: 5px 9px 0; }
@@ -281,6 +304,9 @@ article { margin-bottom: 24px; }
 .notice { font-size: 12px; padding: 4px 13px 0; color: #c4d7f7; }
 .composer { padding: 7px; background: #232529; border: 1px solid #444850; margin: 10px 12px 12px; border-radius: 11px; }
 .composer:focus-within { border-color: #5478b5; }
+.composer.answering { display: flex; flex-direction: column; min-height: 0; margin: 3px 9px 9px; padding: 0; border: 0; background: transparent; }
+.answering .controls { order: -1; margin: 0 0 5px; }
+.answering .attached { margin: 0 0 6px; }
 .controls { gap: 2px; }
 .controls button { flex-shrink: 0; }
 .controls .model { flex-shrink: 1; min-width: 0; padding: 0 6px; color: #b5c5e0; }

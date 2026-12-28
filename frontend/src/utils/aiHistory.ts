@@ -21,6 +21,7 @@ export function saveAiHistory(baseUrl: string, turns: Turn[], pending = false) {
         stopped,
         error: turn.error && maskAiText(turn.error),
         options: stopped ? undefined : turn.options,
+        skipped: turn.skipped || undefined,
         steps: turn.steps?.map(({ id, name, phase }) => ({ id, name, phase: phase === "running" ? "error" : phase })),
       };
       remaining -= JSON.stringify(item).length;

@@ -1,21 +1,54 @@
 import { previewText, type Turn } from "./ai";
 
+function insideFence(text: string) {
+  let fence = "";
+  for (const match of text.matchAll(/^ {0,3}(\x60{3,}|~{3,})(.*)$/gm)) {
+    if (!fence) fence = match[1];
+    else if (match[1].startsWith(fence) && !match[2].trim()) fence = "";
+  }
+  return !!fence;
+}
+
 // 只在回复结束后提取最后一行，选项只能填入输入框，不能触发发送或工具审批。
 export function replyChoices(answer: string) {
   const text = answer.trimEnd();
   const index = text.lastIndexOf("\n");
   const last = text.slice(index + 1).trim();
-  if (index > 0 && /^可选回复[：:]/.test(last) && last.length <= 220) {
+  if (index > 0 && /^可选回复[：:]/.test(last)) {
+    const body = text.slice(0, index).trimEnd();
+    if (!body.trim() || last.length > 420 || insideFence(body)) return { answer, options: [] };
     const options = [...new Set(last.slice(5).split(/[|｜]/).map(item => item.trim()))];
     if (options.length >= 2 && options.length <= 4 &&
-      options.every(item => item && item.length <= 48 && previewText(item, false) === item)) {
-      return { answer: text.slice(0, index).trimEnd(), options };
+      options.every(item => item && item.length <= 100 && previewText(item, false) === item)) {
+      return { answer: body, options };
     }
+    return { answer, options: [] };
   }
   // 兼容没有返回选项行的模型，避免把示例代码中的确认语句当成问题。
   const tail = text.split(/\n\s*\n/).at(-1)?.slice(-200) ?? "";
   const confirm = /请(?:你)?确认.{0,90}[?？]|回复.{0,4}确认|是否(?:继续|确认|删除|执行|重启|停止|启动|允许|需要我).{0,70}[?？]/.test(tail);
-  return { answer, options: confirm && !tail.includes("```") ? ["确认", "取消"] : [] };
+  return { answer, options: confirm && !insideFence(text) && !/(\x60{3}|~{3})/.test(tail) ? ["确认", "取消"] : [] };
+}
+
+export interface ReplyQuestion {
+  title: string;
+  body: string;
+  options: string[];
+}
+
+// 只在展示时移动末尾问句，复制、对话上下文及历史仍使用完整回复。
+export function replyQuestion(turn?: Turn): ReplyQuestion | undefined {
+  if (!turn?.options?.length || turn.error || turn.stopped || turn.skipped) return;
+  const answer = turn.answer.trimEnd();
+  const start = answer.lastIndexOf("\n") + 1;
+  const last = answer.slice(start).trim();
+  const isQuestion = last.length <= 240 && /[？?]|^请(?:你)?确认/.test(last) &&
+    !/^(?:[#>]|[-*+]\s|\d+[.、])|\|/.test(last);
+  return {
+    title: isQuestion ? last : "你希望接下来怎么做？",
+    body: isQuestion ? answer.slice(0, start).trimEnd() : turn.answer,
+    options: turn.options,
+  };
 }
 
 // 只使用当前对话中用户主动发过的短句。附件、模型回复和工具输出不参与补全。

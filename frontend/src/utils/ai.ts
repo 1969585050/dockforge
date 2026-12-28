@@ -27,6 +27,7 @@ export type KeySource = "saved" | "environment" | "none";
 export interface Attachment { name: string; text: string }
 export interface Turn {
   options?: string[];
+  skipped?: boolean;
   steps?: ToolStep[];
   question: string;
   attachment?: Attachment;
