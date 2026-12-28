@@ -11,6 +11,7 @@ use dockforge_core::config::default_config_path;
 use dockforge_core::{load_config, save_config, AppConfig, TemplateLibraryManager};
 use dockforge_docker::DockerCliRunner;
 use dockforge_sync::{GitSyncEngine, OsKeyringSecretStore};
+use tauri_plugin_window_state::StateFlags;
 use tokio::sync::Mutex;
 
 pub struct AppState {
@@ -78,6 +79,12 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_filter(|label| label == "main")
+                .with_state_flags(StateFlags::SIZE | StateFlags::MAXIMIZED)
+                .build(),
+        )
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(update::Pending::default())
         .manage(snapshots::DockerSnapshots::default())
