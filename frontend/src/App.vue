@@ -8,6 +8,7 @@ import {
   GitCommitHorizontal,
   Layers,
   MoreHorizontal,
+  Network,
   Plus,
   RefreshCw,
   Server,
@@ -198,14 +199,14 @@ const showHistory = shallowRef(false);
 const previewPath = shallowRef("");
 const viewTabs = ref<DockerView[]>([]);
 const activeView = shallowRef<DockerView | null>(null);
-const networkScope = shallowRef("all");
+const networkTopology = useTemplateRef<InstanceType<typeof NetworkTopology>>("networkTopology");
 const showingDiff = computed(() => showCommit.value && !!previewPath.value);
 
-function openDockerView(view: DockerView, scope = "all") {
+function openDockerView(view: DockerView) {
   previewPath.value = "";
   if (!viewTabs.value.includes(view)) viewTabs.value.push(view);
-  if (view === "networks") networkScope.value = scope;
   activeView.value = view;
+  if (view === "networks") networkTopology.value?.showAll();
 }
 
 function inspectResource(kind: "container" | "network" | "image", id: string) {
@@ -1321,6 +1322,10 @@ onBeforeUnmount(() => {
       </div>
       <div class="topbar-right">
         <button class="btn-ghost btn-icon" title="查找 Compose (Ctrl+P)" @click="finder = ''"><FolderSearch :size="16" /></button>
+        <button class="btn-ghost btn-sm topology-toggle" title="查看全部容器的网络拓扑"
+          :aria-pressed="activeView === 'networks' && !showingDiff" @click="openDockerView('networks')">
+          <Network :size="15" /> 网络拓扑
+        </button>
         <button class="btn-ghost btn-sm ai-toggle" title="AI 助手" aria-controls="ai-panel"
           :aria-expanded="aiOpen" @click="aiOpen = !aiOpen">
           <Sparkles :size="14" /> AI 助手
@@ -1472,7 +1477,7 @@ onBeforeUnmount(() => {
           </div>
         </section>
         <NetworkTopology v-if="viewTabs.includes('networks')" v-show="!showingDiff && activeView === 'networks'"
-          v-model="networkScope" :overview="overview" :refreshing="refreshing"
+          ref="networkTopology" :overview="overview" :refreshing="refreshing"
           @refresh="refreshAll(false)" @inspect="inspectResource" />
         <ImageLibrary v-if="viewTabs.includes('images')" v-show="!showingDiff && activeView === 'images'"
           :overview="overview" :refreshing="refreshing" @refresh="refreshAll(false)" @inspect="inspectResource" @notify="notify" />

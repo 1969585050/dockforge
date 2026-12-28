@@ -2,7 +2,7 @@
 import { computed } from "vue";
 import { Download, HardDrive, Layers, Network } from "lucide-vue-next";
 import type { ContainerInfo } from "../types/dockforge";
-import { formatPortMappings } from "../utils/grouping";
+import { portMappings } from "../utils/grouping";
 import ContainerIndicator from "./ContainerIndicator.vue";
 import ContainerResources from "./ContainerResources.vue";
 
@@ -31,25 +31,38 @@ const networks = computed(() => new Set(props.containers.flatMap(c => c.networks
     </div>
     <div class="scroll">
       <table>
-        <thead><tr><th>容器</th><th>状态</th><th>镜像</th><th>端口映射</th><th>卷与挂载</th><th>网络</th></tr></thead>
+        <thead><tr>
+          <th>容器</th><th>状态</th><th>镜像</th><th>端口映射</th>
+          <th class="extra">卷与挂载</th><th class="extra">网络</th>
+        </tr></thead>
         <tbody>
           <tr v-for="c in containers" :key="c.id">
             <td>
               <button class="log-container-link" :title="'查看日志 · ' + c.name" @click="emit('select', c.id)">
-                <ContainerIndicator :container="c" /><span>{{ c.name }}</span>
+                <ContainerIndicator :container="c" /><span class="tail"><bdi>{{ c.name }}</bdi></span>
               </button>
             </td>
-            <td>{{ c.status }}</td>
+            <td class="status" :title="c.status">{{ c.status }}</td>
             <td>
               <div class="image">
-                <span :title="c.image">{{ c.image }}</span>
+                <span class="image-name" :title="c.image">
+                  <span class="tail"><bdi>{{ c.image.slice(0, c.image.lastIndexOf("/") + 1) }}</bdi></span>
+                  <span class="image-tag">{{ c.image.slice(c.image.lastIndexOf("/") + 1) }}</span>
+                </span>
                 <button class="btn-ghost btn-icon" :disabled="exporting || !c.imageId" :title="'下载镜像 ' + c.image"
                   @click="c.imageId && emit('download', [c.imageId], c.image)"><Download :size="13" /></button>
               </div>
             </td>
-            <td>{{ formatPortMappings(c.ports) }}</td>
-            <td><ContainerResources :container="c" field="mounts" /></td>
-            <td><ContainerResources :container="c" field="networks" /></td>
+            <td class="ports">
+              <span v-for="mapping in portMappings(c.ports)" :key="mapping" :title="mapping">{{ mapping }}</span>
+              <span v-if="!c.ports.length">—</span>
+            </td>
+            <td class="extra" :class="{ empty: !c.mounts?.length }" aria-label="卷与挂载">
+              <ContainerResources :container="c" field="mounts" compact />
+            </td>
+            <td class="extra" :class="{ empty: !c.networks?.length }" aria-label="网络">
+              <ContainerResources :container="c" field="networks" compact />
+            </td>
           </tr>
         </tbody>
       </table>
@@ -60,26 +73,49 @@ const networks = computed(() => new Set(props.containers.flatMap(c => c.networks
 <style scoped>
 .project-dashboard { display: flex; flex-direction: column; min-height: 0; font-size: 12px; }
 .summary, .summary span, .image, .log-container-link { display: flex; align-items: center; gap: 6px; }
-.summary { gap: 7px 18px; flex-wrap: wrap; padding: 6px 12px; border-bottom: 1px solid var(--border); }
+.summary { gap: 6px 16px; flex-wrap: wrap; padding: 5px 12px; border-bottom: 1px solid var(--border); }
 .summary span { color: var(--text-muted); }
 .summary button { margin-left: auto; }
 .scroll { overflow: auto; }
-table { width: 100%; text-align: left; border-spacing: 0; font-size: inherit; }
-th, td { padding: 7px 10px; border-bottom: 1px solid var(--bg-panel); vertical-align: middle; line-height: 18px; }
-th { color: var(--text-muted); font-weight: 500; background: var(--bg-root); position: sticky; top: 0; z-index: 1; white-space: nowrap; }
-td:nth-child(2), td:nth-child(6) { min-width: 115px; }
-td:nth-child(4) { max-width: 215px; min-width: 115px; overflow-wrap: anywhere; }
-td:nth-child(5) { min-width: 180px; }
+table, thead, tbody { display: block; }
+table { text-align: left; border-spacing: 0; font-size: inherit; }
+thead { position: sticky; top: 0; z-index: 1; color: var(--text-muted); background: var(--bg-root); }
+tr {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr) minmax(0, 1.2fr) minmax(200px, 1.15fr) minmax(0, 1.85fr) minmax(0, 1.55fr);
+  align-items: center;
+  border-bottom: 1px solid var(--bg-panel);
+  padding: 6px 2px;
+  row-gap: 3px;
+}
+th, td { min-width: 0; padding: 0 10px; font-weight: 400; line-height: 18px; }
 tbody tr:hover { background: var(--bg-hover); }
-.log-container-link { text-decoration: none; }
-.image span, .log-container-link span { max-width: clamp(122px, 17cqw, 340px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.image button { flex-shrink: 0; width: 22px; height: 22px; }
-@container (max-width: 970px) {
-  table { min-width: 780px; }
-  th, td { padding: 5px 7px; }
-  td:nth-child(2), td:nth-child(6) { min-width: 92px; }
-  td:nth-child(5) { min-width: 152px; }
-  .image span, .log-container-link span { max-width: 110px; }
-  .summary { gap: 6px 12px; }
+.log-container-link { max-width: 100%; color: #84afff; text-decoration: none; font-family: inherit; }
+.log-container-link:hover { text-decoration: underline; }
+.tail, .image-tag, .status, .ports span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 先省略项目或仓库前缀，保留服务名、实例序号和镜像名。 */
+.tail { direction: rtl; text-align: left; }
+.status, .extra { color: var(--text-muted); }
+.ports { display: flex; flex-wrap: wrap; gap: 2px 10px; font-variant-numeric: tabular-nums; }
+.image-name { display: flex; min-width: 0; }
+.image-tag { flex: none; max-width: 100%; }
+.image button { flex: none; width: 22px; height: 22px; color: var(--text-muted); }
+.image button:hover { color: var(--text); }
+
+@container (max-width: 1280px) {
+  tr { grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr) minmax(0, 1.15fr) minmax(194px, 1.15fr); }
+  th, td { padding: 0 8px; }
+  th.extra, td.empty { display: none; }
+  td.extra { grid-column: span 2; }
+  td.extra:has(+ .empty), td.empty + td.extra { grid-column: 1 / -1; }
+}
+@container (max-width: 710px) {
+  thead { display: none; }
+  tr { grid-template-columns: minmax(0, 1.2fr) minmax(192px, 1fr); }
+  .summary { gap: 4px 10px; padding-inline: 10px; }
+  td.extra { grid-column: 1 / -1; }
+}
+@container (max-width: 420px) {
+  tr { grid-template-columns: minmax(0, 1fr); }
 }
 </style>

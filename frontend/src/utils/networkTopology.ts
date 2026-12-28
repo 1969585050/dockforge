@@ -10,23 +10,30 @@ export function topologyGraph(overview: Pick<DockerOverview, "networks" | "conta
   const byName = new Map<string, NetworkInfo | null>();
   for (const net of networks) byName.set(net.name, byName.has(net.name) ? null : net);
 
+  const q = query.trim().toLowerCase();
   const related = new Set<string>();
+  const standalone: ContainerInfo[] = [];
   const endpoints: Endpoint[] = [];
   for (const container of containers) {
+    const inScope = scope === "container:" + container.id ||
+      (!!container.composeProject && scope === "project:" + container.composeProject);
+    const start = endpoints.length;
     for (const port of container.networks ?? []) {
       // Docker 重建网络后，已退出的容器可能仍保留旧 ID。仅在名称唯一时显示这条配置。
       const exact = port.id ? byId.get(port.id) : undefined;
       const canUseName = !port.id || (container.state === "exited" && !port.addresses.length);
       const network = exact ?? (canUseName ? byName.get(port.name) : null);
       if (!network) continue;
-      if (scope === "container:" + container.id || scope === "project:" + container.composeProject) {
-        related.add(network.id);
-      }
+      if (inScope) related.add(network.id);
       endpoints.push({ container, network, addresses: port.addresses, byName: !exact && !!port.id });
+    }
+    if (start === endpoints.length && (scope === "all" || inScope) &&
+        (!q || matches(q, container.name, container.composeProject, container.shortId) ||
+          container.networks?.some(n => matches(q, n.name, ...n.addresses)))) {
+      standalone.push(container);
     }
   }
 
-  const q = query.trim().toLowerCase();
   const candidates = networks.filter(n => scope === "all" || scope === "network:" + n.id ||
     (n.composeProject && scope === "project:" + n.composeProject) || related.has(n.id));
   const matched = new Set(candidates.filter(n => !q || matches(q, n.name, n.driver, n.shortId, ...n.subnets ?? [], ...n.gateways ?? [])).map(n => n.id));
@@ -70,9 +77,16 @@ export function topologyGraph(overview: Pick<DockerOverview, "networks" | "conta
     y += band + 20;
     return hub;
   });
+  // 没有可匹配网络的容器也属于全局视图，保留节点，不推断连线。
+  const last = boxes.at(-1);
+  let top = last ? last.y + last.height + 12 : 20;
+  for (const container of standalone) {
+    boxes.push({ container, y: top, height: 60, links: [] });
+    top += 72;
+  }
   const origins = new Map(hubs.map(h => [h.network.id, h.y + h.height / 2]));
   const links = boxes.flatMap(box => box.links.map((link, i) => ({
     ...link, color: colors.get(link.network.id)!, from: origins.get(link.network.id)!, to: box.y + 40 + 20 * i,
   })));
-  return { networks: hubs, containers: boxes, links, height: y, colors };
+  return { networks: hubs, containers: boxes, links, height: Math.max(y, top + 8), colors };
 }

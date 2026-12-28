@@ -911,7 +911,7 @@ dependencies = [
 
 [[package]]
 name = "dockforge-app"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "axum",
  "chrono",
@@ -940,7 +940,7 @@ dependencies = [
 
 [[package]]
 name = "dockforge-core"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "chrono",
  "dirs 6.0.0",
@@ -952,7 +952,7 @@ dependencies = [
 
 [[package]]
 name = "dockforge-docker"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "bollard",
  "chrono",
@@ -965,7 +965,7 @@ dependencies = [
 
 [[package]]
 name = "dockforge-sync"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "base64 0.22.1",
  "chrono",

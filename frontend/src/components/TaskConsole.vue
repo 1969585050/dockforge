@@ -2,7 +2,7 @@
 import { computed } from "vue";
 import { useImageExport } from "../composables/useImageExport";
 import {
-  ChevronDown, ChevronUp, ExternalLink, FolderOpen, Network, Play, RotateCcw, Square,
+  ChevronDown, ChevronUp, ExternalLink, FolderOpen, Play, RotateCcw, Square,
 } from "lucide-vue-next";
 import ContainerIndicator from "./ContainerIndicator.vue";
 import ResourceInspector from "./ResourceInspector.vue";
@@ -10,7 +10,7 @@ import ProjectDashboard from "./ProjectDashboard.vue";
 import ServiceOutput from "./ServiceOutput.vue";
 import type {
   ComposeAction, ContainerAction, ContainerInfo, DockerOverview,
-  DockerView, ServiceSelection, ServiceTab, TaskLogEvent,
+  ServiceSelection, ServiceTab, TaskLogEvent,
 } from "../types/dockforge";
 import { extractProjectEndpoints } from "../utils/grouping";
 
@@ -30,7 +30,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: "clear"): void;
-  (e: "open-view", view: DockerView, scope?: string): void;
+  (e: "open-view", view: "images"): void;
   (e: "refresh-overview"): void;
   (e: "update:widescreen", value: boolean): void;
   (e: "update:expanded", value: boolean): void;
@@ -57,11 +57,6 @@ const projectRunningCount = computed(() => projectContainers.value.filter(c => c
 const projectEndpoints = computed(() => extractProjectEndpoints(projectContainers.value));
 
 const { exporting, progress, downloadImages } = useImageExport(message => emit("notify", message));
-const topologyScope = computed(() => {
-  const item = props.serviceSelected;
-  if (item?.kind === "network" || item?.kind === "container") return item.kind + ":" + item.id;
-  return props.projectName ? "project:" + props.projectName : "all";
-});
 
 function selectTab(tab: ServiceTab) {
   emit("update:activeTab", tab);
@@ -84,8 +79,6 @@ function selectTab(tab: ServiceTab) {
         <button v-if="!detached" class="console-tab" :class="{ active: activeTab === 'console' }"
           @click="selectTab('console')">控制台</button>
         <button v-if="!detached && resource?.kind === 'image'" class="console-tab" @click="emit('open-view', 'images')">全部镜像</button>
-        <button v-else-if="!detached && resource?.kind !== 'volume'" class="console-tab" title="在编辑区查看网络拓扑"
-          @click="emit('open-view', 'networks', topologyScope)"><Network :size="13" />网络拓扑</button>
         <template v-if="projectName">
           <span class="header-sep" />
           <span class="dashboard-inline-meta">

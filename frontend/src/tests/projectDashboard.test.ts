@@ -16,6 +16,17 @@ const app: ContainerInfo = {
 };
 
 describe("仪表盘", () => {
+  it("长服务名保留完整提示，多条端口映射分别排版并去重", async () => {
+    const name = "henan-barter-java-dev-mysql-1";
+    const port = { ip: "127.0.0.1", publicPort: 53326, privatePort: 3306, protocol: "tcp" };
+    const html = await renderToString(h(ProjectDashboard, {
+      containers: [{ ...app, name, ports: [port, port, ...app.ports] }], project: "henan-barter-java-dev", exporting: false,
+    }));
+    expect(html).toContain("查看日志 · " + name);
+    expect(html.match(/>127\.0\.0\.1:53326→3306\/tcp</g)).toHaveLength(1);
+    expect(html).toContain(">8080→80/tcp<");
+  });
+
   it("同镜像的多个副本只打包一次，显示卷、绑定目录、访问模式和网络地址", async () => {
     const html = await renderToString(h(ProjectDashboard, {
       containers: [app, { ...app, id: "two", name: "app-2" }], project: "demo", exporting: false,

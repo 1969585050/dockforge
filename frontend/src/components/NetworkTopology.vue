@@ -7,7 +7,7 @@ import { formatPortMappings } from "../utils/grouping";
 import ContainerIndicator from "./ContainerIndicator.vue";
 
 const props = defineProps<{ overview: DockerOverview; refreshing: boolean }>();
-const scope = defineModel<string>({ required: true });
+const scope = shallowRef("all");
 const emit = defineEmits<{ refresh: []; inspect: [kind: "container" | "network", id: string] }>();
 const search = shallowRef("");
 const zoom = shallowRef(100);
@@ -17,7 +17,6 @@ const scroller = useTemplateRef<HTMLDivElement>("scroller");
 const graph = computed(() => topologyGraph(props.overview, scope.value, search.value));
 const projects = computed(() => [...new Set([...props.overview.containers, ...props.overview.networks]
   .map(i => i.composeProject).filter((p): p is string => !!p))].sort());
-const scopedContainer = computed(() => props.overview.containers.find(c => "container:" + c.id === scope.value));
 const selectedNet = computed(() => graph.value.networks.find(n => n.network.id === pinned.value)?.network);
 const selectedContainer = computed(() => graph.value.containers.find(n => n.container.id === pinned.value)?.container);
 const focus = computed(() => hover.value || pinned.value);
@@ -36,10 +35,18 @@ function pin(id: string) {
   pinned.value = id === pinned.value ? "" : id;
 }
 
-watch([scope, search], () => {
+function clearFocus() {
   pinned.value = hover.value = "";
   scroller.value?.scrollTo(0, 0);
-});
+}
+function showAll() {
+  scope.value = "all";
+  search.value = "";
+  clearFocus();
+}
+defineExpose({ showAll });
+
+watch([scope, search], clearFocus, { flush: "post" });
 watch(graph, () => {
   if (!selectedNet.value && !selectedContainer.value) pinned.value = "";
   if (!graph.value.networks.some(n => n.network.id === hover.value) &&
@@ -51,10 +58,12 @@ watch(graph, () => {
   <section class="main-pane topology" aria-label="网络拓扑" @keydown.esc="pinned = ''">
     <div class="resource-tools">
       <select v-model="scope" aria-label="网络范围">
-        <option value="all">全部网络</option>
-        <option v-if="scopedContainer" :value="scope">容器 · {{ scopedContainer.name }}</option>
+        <option value="all">全部容器</option>
         <optgroup v-if="projects.length" label="项目">
           <option v-for="p in projects" :key="p" :value="'project:' + p">项目 · {{ p }}</option>
+        </optgroup>
+        <optgroup v-if="overview.containers.length" label="容器">
+          <option v-for="c in overview.containers" :key="c.id" :value="'container:' + c.id">容器 · {{ c.name }}</option>
         </optgroup>
         <optgroup label="网络">
           <option v-for="n in overview.networks" :key="n.id" :value="'network:' + n.id">{{ n.name }}</option>
@@ -70,9 +79,9 @@ watch(graph, () => {
       <button class="btn-ghost btn-icon" title="刷新网络" :disabled="refreshing" @click="emit('refresh')"><RefreshCw :size="14" /></button>
     </div>
     <div v-if="!overview.connected" class="empty-state">Docker 未连接</div>
-    <div v-else-if="!graph.networks.length" class="empty-state">
-      {{ search ? "未找到匹配的网络或容器" : "当前范围没有可显示的网络" }}
-      <button v-if="scope !== 'all' || search" class="btn-sm" @click="scope = 'all'; search = ''">查看全部网络</button>
+    <div v-else-if="!graph.networks.length && !graph.containers.length" class="empty-state">
+      {{ search ? "未找到匹配的网络或容器" : "当前范围没有网络或容器" }}
+      <button v-if="scope !== 'all' || search" class="btn-sm" @click="showAll">查看全部容器</button>
     </div>
     <div v-else ref="scroller" class="scroller" @click.self="pinned = ''">
       <div class="canvas" :style="{ zoom: zoom / 100 }" @click.self="pinned = ''">
@@ -98,6 +107,7 @@ watch(graph, () => {
             :title="c.name + ' · ' + c.image + ' · ' + c.status" :class="{ dim: focus && !lit.has(c.id) }"
             @mouseenter="hover = c.id" @mouseleave="hover = ''" @click="pin(c.id)">
             <span class="title"><Box :size="15" /><strong>{{ c.name }}</strong><ContainerIndicator :container="c" /></span>
+            <span v-if="!links.length" class="line">{{ c.networks?.length ? "未匹配网络" : "未关联网络" }}</span>
             <span v-for="l in links" :key="l.network.id" class="endpoint" :style="{ '--hue': graph.colors.get(l.network.id) }"
               :title="l.network.name + ' · ' + l.addresses.join(' · ')">
               <span class="line address">{{ l.addresses.join(' · ') || (c.state === "exited" ? "已停止" : "未分配 IP") }}{{ l.byName ? " · 按名称匹配" : "" }}</span>

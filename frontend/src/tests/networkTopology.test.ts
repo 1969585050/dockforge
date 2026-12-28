@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { h } from "vue";
+import { renderToString } from "vue/server-renderer";
+import NetworkTopology from "../components/NetworkTopology.vue";
 import { topologyGraph } from "../utils/networkTopology";
 import type { ContainerInfo, NetworkInfo } from "../types/dockforge";
 
@@ -16,6 +19,32 @@ const overview = {
     container("other", "other", "public")],
 };
 describe("网络拓扑", () => {
+  it("全局范围覆盖跨项目、已停止和没有可用网络的容器，筛选不会凭空创建连线", () => {
+    const idle = { ...container("idle", "web"), state: "exited", status: "Exited (0)" };
+    const lone = { ...container("single", "other", "gone"), composeProject: undefined };
+    const data = { ...overview, containers: [...overview.containers, idle, lone] };
+    const graph = topologyGraph(data, "all", "");
+    expect(graph.containers.map(b => b.container.id).sort()).toEqual(["db", "idle", "other", "proxy", "single"]);
+    expect(graph.links).toHaveLength(4);
+    expect(graph.containers.filter(b => !b.links.length).map(b => b.container.id)).toEqual(["idle", "single"]);
+    expect(topologyGraph(data, "all", "IDLE").containers.map(b => b.container.id)).toEqual(["idle"]);
+    expect(topologyGraph(data, "project:web", "").containers.map(b => b.container.id)).toContain("idle");
+    expect(topologyGraph(data, "network:public", "").containers.map(b => b.container.id)).toEqual(["proxy", "other"]);
+    for (const [index, node] of graph.containers.entries()) {
+      expect(node.y + node.height).toBeLessThan(graph.height);
+      if (index) expect(node.y).toBeGreaterThan(graph.containers[index - 1].y + graph.containers[index - 1].height);
+    }
+  });
+
+  it("网络列表为空时仍在默认视图中显示容器和未关联原因", async () => {
+    const html = await renderToString(h(NetworkTopology, {
+      overview: { networks: [], containers: [container("solo", "demo"), container("legacy", "app", "gone")],
+        connected: true, images: [], volumes: [] }, refreshing: false,
+    }));
+    for (const label of ["全部容器", "solo", "legacy", "未关联网络", "未匹配网络"]) expect(html).toContain(label);
+    expect(html).not.toContain("当前范围没有可显示的网络");
+  });
+
   it("多网卡容器只显示一次，每个连接保留地址，未使用的网络也显示", () => {
     const graph = topologyGraph(overview, "all", "");
     expect(graph.networks).toHaveLength(3);

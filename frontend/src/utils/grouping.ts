@@ -78,7 +78,7 @@ export function formatBytes(bytes: number): string {
   return `${value >= 100 || idx === 0 ? value.toFixed(0) : value.toFixed(1)} ${units[idx]}`;
 }
 
-export function formatPortMappings(ports: PortMapping[]): string {
+export function portMappings(ports: PortMapping[]): string[] {
   const unique = new Set<string>();
   for (const p of ports) {
     if (p.publicPort) {
@@ -88,7 +88,11 @@ export function formatPortMappings(ports: PortMapping[]): string {
       unique.add(`${p.privatePort}/${p.protocol}`);
     }
   }
-  return unique.size > 0 ? Array.from(unique).join(", ") : "-";
+  return Array.from(unique);
+}
+
+export function formatPortMappings(ports: PortMapping[]): string {
+  return portMappings(ports).join(", ") || "-";
 }
 
 export function formatTimestamp(epochSeconds: number): string {

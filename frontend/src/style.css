@@ -357,6 +357,7 @@ textarea:focus {
   margin-left: calc(-1 * var(--panel-gap) - 2px);
 }
 
+.topology-toggle[aria-pressed="true"],
 .ai-toggle[aria-expanded="true"] {
   background: var(--bg-active);
   color: #c8dcff;
