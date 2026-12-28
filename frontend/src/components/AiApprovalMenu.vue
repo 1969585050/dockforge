@@ -57,11 +57,11 @@ onDeactivated(close);
           <strong>{{ item.name }}</strong><small>{{ item.hint }}</small>
           <Check v-if="model === item.id" :size="15" />
         </button>
-        <div class="scope">仅用于当前对话，不改变 MCP 服务权限。</div>
+        <div class="scope">刷新后沿用当前对话的选择，不改变 MCP 服务权限。</div>
       </template>
       <template v-else>
         <strong class="full">为当前对话开启完全访问权限？</strong>
-        <p>助手可直接执行已授权的操作，包括删除数据、推送代码，以及把文件或日志交给当前模型。新对话会恢复「请求批准」。</p>
+        <p>助手可直接执行已授权的操作，包括删除数据、推送代码，以及把文件或日志交给当前模型。当前窗口刷新后仍生效，新对话会恢复「请求批准」。</p>
         <div class="actions">
           <button type="button" class="btn-sm" @click="warning = false">返回</button>
           <button type="button" class="btn-sm btn-danger" @click="choose('full')">确认开启</button>

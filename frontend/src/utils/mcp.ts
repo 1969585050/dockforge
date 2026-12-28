@@ -13,6 +13,12 @@ export interface McpPreferences extends McpStatus {
 }
 
 const preferencesKey = "dockforge.mcp.preferences";
+export const approvalKey = "dockforge.ai.approval.v1";
+
+export function clearSavedApproval() {
+  try { sessionStorage.removeItem(approvalKey); } catch { /* 存储受限时不保留审批模式 */ }
+}
+
 export const validMcpPort = (port: number) => Number.isInteger(port) && port >= 1024 && port <= 65535;
 
 export function loadMcpPreferences(storage: Pick<Storage, "getItem">): McpPreferences {

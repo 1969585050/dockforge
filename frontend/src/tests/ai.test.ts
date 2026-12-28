@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { effectScope, ref } from "vue";
+import { useAiApproval } from "../composables/useAiChat";
+import type { McpStatus } from "../utils/mcp";
 import { aiTarget, canAttachFile, chatMessages, previewText, type Turn } from "../utils/ai";
 import { clampAiWidth, clampSidebarWidth, PANEL_GAP, RAIL_WIDTH } from "../utils/layout";
 import { promptSuggestions, replyChoices } from "../utils/promptSuggestions";
@@ -6,6 +9,54 @@ import { readAiHistory, saveAiHistory } from "../utils/aiHistory";
 
 describe("AI 确认和刷新恢复", () => {
   afterEach(() => vi.unstubAllGlobals());
+
+  it("同一对话等待 MCP 加载后恢复审批模式，权限变化和断开后不再沿用", () => {
+    let raw = "";
+    vi.stubGlobal("sessionStorage", {
+      getItem: () => raw, setItem: (_: string, value: string) => { raw = value; }, removeItem: () => { raw = ""; },
+    });
+    const mcp: McpStatus = {
+      port: 17836, allowControl: true, allowProjects: true, allowResources: false, allowGit: false, allowDesktop: false,
+    };
+    const connection = ref<McpStatus | null>(mcp);
+    const target = ref({ baseUrl: "https://example.test", model: "demo" });
+    function open() {
+      const scope = effectScope();
+      const state = scope.run(() => useAiApproval(() => connection.value, () => target.value))!;
+      return { ...state, close: () => scope.stop() };
+    }
+    const first = open();
+    first.approval.value = "assist";
+    first.close();
+    connection.value = null;
+    const second = open();
+    expect(second.approval.value).toBe("ask");
+    connection.value = mcp;
+    expect(second.approval.value).toBe("assist");
+    connection.value = { ...mcp };
+    expect(second.approval.value).toBe("assist");
+    connection.value.allowGit = true;
+    expect(second.approval.value).toBe("ask");
+    expect(raw).toBe("");
+    second.approval.value = "full";
+    second.close();
+    const third = open();
+    expect(third.approval.value).toBe("full");
+    target.value.model = "other";
+    expect(third.approval.value).toBe("ask");
+    third.approval.value = "assist";
+    connection.value = null;
+    connection.value = mcp;
+    expect(third.approval.value).toBe("ask");
+    third.approval.value = "full";
+    raw = "";
+    third.restoreApproval();
+    expect(third.approval.value).toBe("ask");
+    third.approval.value = "assist";
+    third.resetApproval();
+    expect(raw).toBe("");
+    third.close();
+  });
 
   it("提取模型选项，普通确认问题提供兜底选项，示例代码和普通陈述不显示选项", () => {
     expect(replyChoices("操作哪一个？\n可选回复：仅处理 A｜仅处理 B｜取消")).toEqual({

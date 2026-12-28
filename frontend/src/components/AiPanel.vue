@@ -35,7 +35,6 @@ const grants = computed(() => {
 const phases = { running: "调用中", done: "已完成", declined: "已取消", error: "未完成" };
 const { settings, target, turns, prompt, attachment, approval, busy, send, stop, reset, configure, retry } =
   useAiChat(() => connected.value ? props.mcp : null, () => emit("changed"));
-watch([() => props.mcp, useTools], () => { approval.value = "ask"; });
 const editing = shallowRef(!!props.settingsRequest);
 watch(() => props.settingsRequest, () => { if (!busy.value) editing.value = true; });
 const preview = ref<Attachment>();

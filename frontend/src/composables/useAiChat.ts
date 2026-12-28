@@ -1,16 +1,49 @@
-import { computed, onBeforeUnmount, ref, shallowRef } from "vue";
+import { computed, onActivated, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { aiTarget, chatMessages, readAiSettings, type AiSettings, type ApprovalMode, type Attachment, type ToolStep, type Turn } from "../utils/ai";
-import type { McpStatus } from "../utils/mcp";
+import { approvalKey, clearSavedApproval, type McpStatus } from "../utils/mcp";
 import { batchText } from "../utils/aiStream";
 import { replyChoices } from "../utils/promptSuggestions";
 import { readAiHistory, saveAiHistory } from "../utils/aiHistory";
+
+// MCP 状态在挂载后异步返回。仅首次连接允许恢复，之后断开、换模型或变更权限均需重新选择。
+export function useAiApproval(connection: () => McpStatus | null, target: () => ReturnType<typeof aiTarget>) {
+  const approval = shallowRef<ApprovalMode>("ask");
+  const scope = computed(() => {
+    const m = connection();
+    return m && JSON.stringify([target().baseUrl, target().model, m.port, m.allowControl, m.allowProjects,
+      m.allowResources, m.allowGit, m.allowDesktop]);
+  });
+  function resetApproval() {
+    approval.value = "ask";
+    clearSavedApproval();
+  }
+  function restoreApproval() {
+    const current = scope.value;
+    if (!current) return;
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(approvalKey) ?? "null");
+      if (saved?.scope === current && (saved.mode === "assist" || saved.mode === "full")) approval.value = saved.mode;
+      else resetApproval();
+    } catch { resetApproval(); }
+  }
+  watch(scope, (_, previous) => previous ? resetApproval() : restoreApproval(), { immediate: true, flush: "sync" });
+  watch(approval, mode => {
+    try {
+      if (scope.value && mode !== "ask") sessionStorage.setItem(approvalKey, JSON.stringify({ scope: scope.value, mode }));
+      else clearSavedApproval();
+    } catch { /* 存储不可用时刷新后回到请求批准 */ }
+  }, { flush: "sync" });
+  return { approval, resetApproval, restoreApproval };
+}
 
 export function useAiChat(connection: () => McpStatus | null, changed: () => void) {
   const settings = shallowRef(readAiSettings());
   const target = computed(() => aiTarget(settings.value));
   const turns = ref<Turn[]>(readAiHistory(target.value.baseUrl));
-  const approval = shallowRef<ApprovalMode>("ask");
+  const { approval, resetApproval, restoreApproval } = useAiApproval(connection, () => target.value);
+  // 面板隐藏期间服务也可能已停止并重新启动。
+  onActivated(restoreApproval);
   const prompt = ref("");
   const attachment = shallowRef<Attachment>();
   const active = shallowRef("");
@@ -26,13 +59,13 @@ export function useAiChat(connection: () => McpStatus | null, changed: () => voi
     if (busy.value) return;
     turns.value = [];
     saveHistory();
-    approval.value = "ask";
+    resetApproval();
     prompt.value = "";
     attachment.value = undefined;
   }
 
   function configure(next: AiSettings) {
-    approval.value = "ask";
+    resetApproval();
     if (target.value.baseUrl !== aiTarget(next).baseUrl) reset();
     settings.value = next;
   }

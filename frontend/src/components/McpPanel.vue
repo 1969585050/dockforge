@@ -7,7 +7,7 @@ import {
 } from "lucide-vue-next";
 import { isTauriRuntime } from "../api/tauri";
 import {
-  clientConfig, loadMcpPreferences, mcpUrl, saveMcpPreferences, validMcpPort,
+  clearSavedApproval, clientConfig, loadMcpPreferences, mcpUrl, saveMcpPreferences, validMcpPort,
   type McpClient, type McpPreferences, type McpStatus,
 } from "../utils/mcp";
 
@@ -65,7 +65,7 @@ function applyStatus(status: McpStatus | null) {
   if (status) {
     Object.assign(draft, status);
     remember({ ...status, autoStart: saved.value.autoStart });
-  }
+  } else clearSavedApproval();
 }
 
 async function refresh() {
@@ -84,13 +84,13 @@ async function changeService(action: "start" | "stop" | "refresh") {
       }));
     } else if (action === "stop") {
       await invoke("stop_mcp");
-      running.value = null;
+      applyStatus(null);
     } else {
       await refresh();
     }
   } catch (e) {
     error.value = String(e);
-    running.value = null;
+    applyStatus(null);
     if (action !== "refresh") await refresh().catch(() => {});
   } finally {
     busy.value = false;
