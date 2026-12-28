@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, shallowRef, toRefs, useTemplateRef, watch } from "vue";
+import { useWorkspaceState } from "../composables/useWorkspaceState";
 import { Copy, Minus, PanelLeft, PanelRight, Plus, Trash2 } from "lucide-vue-next";
 import type { GitAction, GitActivity, GitLogEntry, GitOverview, GitSource } from "../types/dockforge";
 import { repositoryName } from "../utils/git";
@@ -16,7 +17,7 @@ const emit = defineEmits<{
   close: []; refresh: []; commit: []; branch: [from?: LogRef]; remotes: []; clear: []; copy: [hash: string];
   checkout: [name: string]; integrate: [method: "merge" | "rebase", source: GitSource];
 }>();
-const isConsole = shallowRef(false);
+const { gitConsole: isConsole, gitLeft: left, gitRight: right, gitSizes: sizes } = toRefs(useWorkspaceState());
 const reference = shallowRef("");
 const selected = shallowRef<GitLogEntry>();
 const hash = computed(() => selected.value?.hash);
@@ -31,11 +32,8 @@ const width = shallowRef(1024);
 const observer = new ResizeObserver(([entry]) => { width.value = entry.contentRect.width; });
 onMounted(() => { if (panel.value) observer.observe(panel.value); });
 onBeforeUnmount(() => observer.disconnect());
-const left = shallowRef<boolean>();
-const right = shallowRef<boolean>();
 const branches = computed(() => left.value ?? width.value >= 790);
 const details = computed(() => right.value ?? width.value >= 600);
-const sizes = ref({ left: 26, right: 24, files: 68 });
 const columns = computed(() => [
   branches.value ? sizes.value.left + "% 1px" : "",
   "minmax(0, 1fr)",

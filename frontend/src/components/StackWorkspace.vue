@@ -17,6 +17,7 @@ import type {
 import type { ContextMenuTarget } from "../utils/contextMenu";
 import type { FileStatusLookup } from "../utils/git";
 import { api } from "../api/tauri";
+import { useWorkspaceState } from "../composables/useWorkspaceState";
 
 const props = defineProps<{
   detail: StackDetail;
@@ -54,6 +55,7 @@ const selectedCompose = computed(() => composeFileFor(props.detail.summary, acti
 const selectedDockerfile = computed(() => isDockerfile(activeFile.value) ? activeFile.value : props.detail.summary.dockerfiles[0]);
 const isDirty = computed(() => fileContent.value !== savedSnapshot.value);
 const nestedTabs = ref<string[]>([]);
+const workspace = useWorkspaceState();
 const tabs = computed(() => [...props.detail.files.map(f => f.name), ...nestedTabs.value]);
 const tabBar = useTemplateRef<HTMLDivElement>("tabBar");
 watch(activeFile, () => {
@@ -97,14 +99,25 @@ onBeforeUnmount(() => {
 });
 
 watch(
-  () => props.detail.summary.name,
+  () => props.detail.summary.path,
   () => {
     imageTag.value = `${props.detail.summary.name.toLowerCase()}:latest`;
-    nestedTabs.value = [];
-    resetFile();
+    const project = props.detail.summary.path;
+    const saved = workspace.editor.project === project ? workspace.editor : undefined;
+    ++loadRequest;
+    loadingFile.value = false;
+    activeFile.value = fileContent.value = savedSnapshot.value = "";
+    nestedTabs.value = saved?.nested.slice() ?? [];
+    if (!saved) workspace.editor = { project, file: "", nested: [] };
+    if (saved?.file || nestedTabs.value.length) void reloadFiles(saved?.file);
+    else resetFile();
   },
   { immediate: true },
 );
+
+watch([activeFile, () => nestedTabs.value.slice()], ([file, nested]) => {
+  if (file) workspace.editor = { project: props.detail.summary.path, file, nested };
+});
 
 function resetFile() {
   ++loadRequest;
@@ -118,7 +131,7 @@ function forgetFile(name: string) {
   if (name === activeFile.value) resetFile();
 }
 
-async function reloadFiles() {
+async function reloadFiles(preferred = activeFile.value) {
   const request = loadRequest;
   const project = props.detail.summary.name;
   // 切换分支或重置后，项目详情只包含根目录文件。每个打开的子目录只读取一次。
@@ -132,7 +145,7 @@ async function reloadFiles() {
   }));
   if (request !== loadRequest || isDirty.value || saving.value) return;
   nestedTabs.value = nestedTabs.value.filter(path => existing.has(path));
-  if (tabs.value.includes(activeFile.value)) await loadFile(activeFile.value);
+  if (tabs.value.includes(preferred)) await loadFile(preferred);
   else resetFile();
 }
 

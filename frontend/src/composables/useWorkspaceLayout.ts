@@ -1,4 +1,5 @@
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, toRef, watch } from "vue";
+import { provideWorkspaceState } from "./useWorkspaceState";
 import { api, isTauriRuntime } from "../api/tauri";
 import type { UiLayoutConfig } from "../types/dockforge";
 import {
@@ -10,6 +11,7 @@ import {
   DEFAULT_AI_WIDTH,
   DEFAULT_CONSOLE_HEIGHT,
   DEFAULT_SIDEBAR_WIDTH,
+  hasPendingLayout,
   normalizeLayoutConfig,
   PANEL_GAP,
   RAIL_WIDTH,
@@ -25,9 +27,12 @@ const aiWidthKey = "dockforge.ai.width";
 const gitHeightKey = "dockforge.git.height";
 
 export function useWorkspaceLayout() {
-  const layout = ref(readStoredLayout(window.innerWidth, window.innerHeight));
-  const aiOpen = ref(false);
+  const { workspace, resetWorkspace } = provideWorkspaceState();
+  const layout = ref(readStoredLayout(Infinity, Infinity));
+  const aiOpen = toRef(workspace, "aiOpen");
   const viewportWidth = ref(window.innerWidth);
+  const viewportHeight = ref(window.innerHeight);
+  const consoleHeight = computed(() => clampConsoleHeight(layout.value.consoleHeight, viewportHeight.value));
   const aiWidth = ref(readStoredNumber(aiWidthKey, DEFAULT_AI_WIDTH));
   const gitHeight = ref(clampGitHeight(readStoredNumber(gitHeightKey, window.innerHeight * 0.53), window.innerHeight));
   const visibleAiWidth = computed(() => aiOpen.value ? clampAiWidth(aiWidth.value, viewportWidth.value) : 0);
@@ -40,24 +45,36 @@ export function useWorkspaceLayout() {
     "--ai-width": `${visibleAiWidth.value}px`,
     "--sidebar-width": `${sidebarWidth.value}px`,
     "--services-request": layout.value.servicesWidth ? `${layout.value.servicesWidth}px` : undefined,
-    "--console-height": layout.value.consoleExpanded ? `${layout.value.consoleHeight}px` : "auto",
+    "--console-height": layout.value.consoleExpanded ? `${consoleHeight.value}px` : "auto",
   }));
 
   let syncTimer: number | undefined;
   let stopResize: (() => void) | undefined;
+  let revision = 0;
 
   function applyLayout(config: UiLayoutConfig) {
     window.clearTimeout(syncTimer);
-    layout.value = normalizeLayoutConfig(config, window.innerWidth, window.innerHeight);
+    revision++;
+    layout.value = normalizeLayoutConfig(config, Infinity, Infinity);
     writeStoredLayout(layout.value);
   }
 
+  function loadLayout(config: UiLayoutConfig) {
+    // 页面可能在防抖写入完成前刷新，优先恢复本机待保存的尺寸。
+    if (hasPendingLayout()) persistLayout();
+    else applyLayout(config);
+    if (!layout.value.consoleExpanded) workspace.showHistory = false;
+  }
+
   function persistLayout() {
-    writeStoredLayout(layout.value);
+    const current = ++revision;
+    writeStoredLayout(layout.value, true);
     if (!isTauriRuntime()) return;
     window.clearTimeout(syncTimer);
     syncTimer = window.setTimeout(() => {
-      void api.saveLayoutConfig(layout.value).catch(() => {
+      void api.saveLayoutConfig(layout.value).then(() => {
+        if (current === revision) writeStoredLayout(layout.value);
+      }).catch(() => {
         // 本地缓存仍可用于下次恢复。
       });
     }, 250);
@@ -112,7 +129,7 @@ export function useWorkspaceLayout() {
     const divider = event.currentTarget as HTMLElement;
     const panelWidth = panel === "services" ? divider.parentElement?.clientWidth : undefined;
     const start = panel === "services" ? divider.previousElementSibling!.getBoundingClientRect().width
-      : { sidebar: sidebarWidth.value, console: layout.value.consoleHeight, ai: visibleAiWidth.value, git: gitHeight.value }[panel];
+      : { sidebar: sidebarWidth.value, console: consoleHeight.value, ai: visibleAiWidth.value, git: gitHeight.value }[panel];
 
     function move(e: MouseEvent) {
       const delta = horizontal ? event.clientY - e.clientY
@@ -140,8 +157,7 @@ export function useWorkspaceLayout() {
 
   function resizeToWindow() {
     viewportWidth.value = window.innerWidth;
-    if (!aiOpen.value) setSize("sidebar", layout.value.sidebarWidth);
-    setSize("console", layout.value.consoleHeight);
+    viewportHeight.value = window.innerHeight;
     setSize("git", readStoredNumber(gitHeightKey, window.innerHeight * 0.53));
   }
 
@@ -152,5 +168,5 @@ export function useWorkspaceLayout() {
     window.removeEventListener("resize", resizeToWindow);
   });
 
-  return { layout, aiOpen, aiWidth, gitHeight, setAiWidth, shellStyle, applyLayout, startResize, resetSize };
+  return { layout, workspace, resetWorkspace, aiOpen, aiWidth, gitHeight, setAiWidth, shellStyle, loadLayout, applyLayout, startResize, resetSize };
 }

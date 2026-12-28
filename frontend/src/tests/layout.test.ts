@@ -1,16 +1,60 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { restoreWorkspace } from "../composables/useWorkspaceState";
 import {
   clampConsoleHeight,
   clampServicesWidth,
   clampSidebarWidth,
   defaultLayoutConfig,
+  hasPendingLayout,
   MIN_CONSOLE_HEIGHT,
   MIN_SIDEBAR_WIDTH,
   normalizeLayoutConfig,
   nextSidebar,
+  readStoredLayout,
+  writeStoredLayout,
 } from "../utils/layout";
 
 describe("layout utilities", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("恢复工作区和当前文件，过滤越界路径和未知标签，按资源重建服务标签标识", () => {
+    const state = restoreWorkspace({
+      sidebar: null, aiOpen: true, showHistory: true, consoleActiveTab: "dashboard",
+      service: { kind: "compose", project: "app" },
+      serviceTabs: [{ key: "other", label: "web", selection: { kind: "container", id: "abc" } }],
+      editor: { project: "C:/app", file: "conf/app.yml", nested: ["conf/app.yml", "conf/app.yml", "../token", "C:/test", "a\\bad", "/outside"] },
+      folders: ["app/", "app/conf", "app/../other"],
+      viewTabs: ["networks", "networks"], activeView: "images",
+      gitSizes: { left: 32, right: 400, files: 50 },
+    });
+    expect(state).toMatchObject({
+      sidebar: null, aiOpen: true, showHistory: true, consoleActiveTab: "dashboard",
+      service: { kind: "compose", project: "app" }, serviceTabs: [{ key: "container:abc", label: "web" }],
+      editor: { project: "C:/app", file: "conf/app.yml", nested: ["conf/app.yml"] },
+      folders: ["app/", "app/conf"], viewTabs: ["networks"], activeView: null,
+      gitSizes: { left: 32, right: 24, files: 50 },
+    });
+    expect(restoreWorkspace(JSON.parse('{"editor":{"project":"C:/app","file":"../bad"},"viewTabs":["toString"],"serviceTabs":[null],"sidebar":42}')))
+      .toMatchObject({ sidebar: "project", editor: { file: "" }, viewTabs: [], serviceTabs: [] });
+  });
+
+  it("在后端保存前刷新可识别本机待同步尺寸，成功后清除标记，损坏缓存回退默认值", () => {
+    let raw = "";
+    vi.stubGlobal("localStorage", {
+      getItem: () => raw, setItem: (_: string, value: string) => { raw = value; },
+    });
+    const changed = { ...defaultLayoutConfig(), sidebarWidth: 518 };
+    writeStoredLayout(changed, true);
+    expect(hasPendingLayout()).toBe(true);
+    expect(readStoredLayout(Infinity, Infinity).sidebarWidth).toBe(518);
+    expect(readStoredLayout(800, 820).sidebarWidth).toBe(368);
+    writeStoredLayout(changed);
+    expect(hasPendingLayout()).toBe(false);
+    raw = "{";
+    expect(hasPendingLayout()).toBe(false);
+    expect(readStoredLayout(1280, 820)).toEqual(defaultLayoutConfig());
+  });
+
   it("再次点击项目和提交收起面板，点击另一项直接切换", () => {
     expect(nextSidebar("project", "project")).toBeNull();
     expect(nextSidebar(null, "project")).toBe("project");

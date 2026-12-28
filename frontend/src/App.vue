@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, reactive, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from "vue";
+import { computed, defineAsyncComponent, nextTick, reactive, onBeforeUnmount, onMounted, ref, shallowRef, toRefs, useTemplateRef, watch } from "vue";
 import {
   Folder,
   FolderSearch,
@@ -97,7 +97,9 @@ const refreshing = ref(false);
 const taskRunning = ref(false);
 const activeTaskTitle = ref("");
 const logs = shallowRef<TaskLogEvent[]>([]);
-const consoleActiveTab = ref<ServiceTab>("logs");
+const { layout, workspace, resetWorkspace, aiOpen, aiWidth, gitHeight, setAiWidth, shellStyle,
+  loadLayout, applyLayout, startResize, resetSize } = useWorkspaceLayout();
+const { sidebar, showHistory, consoleActiveTab, viewTabs, activeView } = toRefs(workspace);
 const containerBusy = ref(false);
 
 const activeComposeProject = computed<string | null>(() => {
@@ -114,13 +116,13 @@ const activeComposeProject = computed<string | null>(() => {
 });
 
 watch(serviceSelected, (item) => {
+  workspace.service = item;
   if (item?.kind !== "container" && consoleActiveTab.value === "inspect") {
     consoleActiveTab.value = "logs";
   }
 });
 
 const AiPanel = defineAsyncComponent(() => import("./components/AiPanel.vue"));
-const { layout, aiOpen, aiWidth, gitHeight, setAiWidth, shellStyle, applyLayout, startResize, resetSize } = useWorkspaceLayout();
 const mcpPanel = useTemplateRef<InstanceType<typeof McpPanel>>("mcpPanel");
 const aiSettingsRequest = shallowRef(0);
 const mainStage = useTemplateRef<HTMLDivElement>("mainStage");
@@ -169,6 +171,12 @@ async function handleResetLayout() {
   showLayoutMenu.value = false;
   const defaults = defaultLayoutConfig();
   applyLayout(defaults);
+  resetWorkspace();
+  projectTree.value?.collapseAll();
+  resetSize("git");
+  resetSize("ai");
+  serviceSelected.value = null;
+  previewPath.value = "";
   try {
     await api.saveLayoutConfig(defaults);
     notify({ kind: "success", text: "已恢复默认布局" });
@@ -193,17 +201,13 @@ const newEntry = shallowRef<EntryLocation>();
 const projectTree = useTemplateRef<InstanceType<typeof SidebarTree>>("projectTree");
 
 const stackWorkspaceRef = useTemplateRef<InstanceType<typeof StackWorkspace>>("stackWorkspaceRef");
-const sidebar = shallowRef<Sidebar | null>("project");
 const showCommit = computed(() => sidebar.value === "commit");
 
 function toggleSidebar(panel: Sidebar) {
   sidebar.value = nextSidebar(sidebar.value, panel);
   if (showCommit.value) void refreshGit();
 }
-const showHistory = shallowRef(false);
 const previewPath = shallowRef("");
-const viewTabs = ref<DockerView[]>([]);
-const activeView = shallowRef<DockerView | null>(null);
 const networkTopology = useTemplateRef<InstanceType<typeof NetworkTopology>>("networkTopology");
 const NetworkConnectionDialog = defineAsyncComponent(() => import("./components/NetworkConnectionDialog.vue"));
 const networkDrop = shallowRef<NetworkDrop>();
@@ -240,6 +244,10 @@ const {
   reloadFiles: reloadProjectFiles,
 });
 const fileStatus = computed(() => fileStatusLookup(repo.value));
+watch(previewPath, path => {
+  const git = repo.value;
+  workspace.gitPreview = path && git?.head ? { path, head: git.head, branch: git.branch } : null;
+});
 
 watch(
   () => stackWorkspaceRef.value?.isDirty ? selectedStackName.value : null,
@@ -367,12 +375,16 @@ async function refreshWorkspace() {
   await projectTree.value?.refresh();
 }
 
+let initialProject = true;
 async function refreshProjects(poll: boolean, refreshTree: boolean) {
   const next = await readStacks(poll);
   if (!next) return;
   if (refreshTree) await projectTree.value?.refresh();
   if (next === stacks.value && !selectedStackName.value && next.length) {
-    await handleSelectStack(next[0].name);
+    const saved = initialProject && next.find(stack => stack.path === workspace.editor.project);
+    const restoring = initialProject;
+    initialProject = false;
+    await handleSelectStack(saved ? saved.name : next[0].name, undefined, restoring);
   }
 }
 
@@ -446,8 +458,8 @@ async function refreshSelectedStack() {
 }
 
 let projectRequest = 0;
-async function handleSelectStack(name: string, file?: string) {
-  if (file || name !== selectedStackName.value) activeView.value = null;
+async function handleSelectStack(name: string, file?: string, restoring = false) {
+  if (!restoring && (file || name !== selectedStackName.value)) activeView.value = null;
   const request = ++projectRequest;
   if (file && name === selectedStackName.value && stackWorkspaceRef.value) {
     const editor = stackWorkspaceRef.value;
@@ -1299,7 +1311,7 @@ onMounted(async () => {
     const cfg = await api.getAppConfig();
     setPolling(cfg?.autoRefreshSeconds);
     if (cfg?.layout) {
-      applyLayout(cfg.layout);
+      loadLayout(cfg.layout);
     }
   } catch {
     // fallback to localStorage layout
@@ -1341,6 +1353,28 @@ onMounted(async () => {
     }
   });
   await refreshAll();
+  const preview = workspace.gitPreview;
+  const git = repo.value;
+  if (preview && !previewPath.value) {
+    if (git?.head === preview.head && git.branch === preview.branch &&
+        git.changes.some(file => file.path === preview.path && !file.sensitive && !["!", "U"].includes(file.status))) {
+      previewPath.value = preview.path;
+    } else workspace.gitPreview = null;
+  }
+  // 项目和 Docker 清单并行加载完成后再恢复资源，失效的 ID 不应触发读取。
+  const saved = workspace.service;
+  const docker = overview.value;
+  if (saved && !serviceSelected.value) {
+    const exists = saved.kind === "compose"
+      ? stacks.value.some(s => s.name === saved.project) || docker.containers.some(c => c.composeProject === saved.project)
+      : saved.kind === "volume" ? docker.volumes.some(v => v.name === saved.name)
+      : saved.kind === "image" ? docker.images.some(i => i.id === saved.id)
+      : saved.kind === "network" ? docker.networks.some(n => n.id === saved.id)
+      : docker.containers.some(c => c.id === saved.id);
+    if (exists) serviceSelected.value = saved;
+    else if (docker.connected) workspace.service = null;
+  }
+  if (consoleActiveTab.value === "inspect" && serviceSelected.value?.kind !== "container") consoleActiveTab.value = "logs";
   if (!pollTimer) setPolling(10);
 });
 

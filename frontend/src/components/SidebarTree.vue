@@ -5,6 +5,7 @@ import {
   Folder, FolderClosed, FolderPlus, Search, X,
 } from "lucide-vue-next";
 import { useProjectTree, type ProjectRow } from "../composables/useProjectTree";
+import { useWorkspaceState } from "../composables/useWorkspaceState";
 import { useRowWindow } from "../composables/useRowWindow";
 import { projectViews, useProjectFiles, type ProjectView } from "../composables/useProjectFiles";
 import type { EntryLocation, SidebarSectionsState, StackSummary } from "../types/dockforge";
@@ -26,9 +27,21 @@ const emit = defineEmits<{
   "context-menu": [payload: { x: number; y: number; target: ContextMenuTarget }];
 }>();
 const {
-  folders, rows, current, selected, select, toggle, reveal, refresh: refreshTree, expanding, expandAll, collapseAll,
+  folders, rows, current, selected, select, toggle, reveal, refresh: refreshTree, expanding, expandAll, collapseAll, restoreFolders,
 } = useProjectTree(() => props.stacks);
 const { view, flat, files, loading, errors, refreshFiles } = useProjectFiles(() => props.stacks);
+const workspace = useWorkspaceState();
+let openingProject = workspace.editor.project;
+let restored = false;
+watch(() => props.stacks.length, async count => {
+  if (!count || restored) return;
+  restored = true;
+  if (!flat.value && sections.value.stacks && workspace.folders.length) {
+    await restoreFolders(workspace.folders);
+    await revealSelected();
+  }
+}, { immediate: true });
+watch(() => expanding.value ? null : [...folders.keys()], keys => { if (keys) workspace.folders = keys; });
 const viewMenu = shallowRef(false);
 function chooseView(value: ProjectView) {
   viewMenu.value = false;
@@ -92,6 +105,16 @@ watch(loading, pending => { if (!pending && flat.value) void revealSelected(); }
 
 watch([() => props.selectedStack, () => props.activeFile, view], ([stack, file], old) => {
   if (flat.value && folders.size) collapseAll();
+  // 恢复文件只定位已展开的行，保留用户手动折叠的父目录。
+  if (stack && openingProject) {
+    const restoring = props.stacks.some(item => item.name === stack && item.path === openingProject);
+    if (file || !restoring) openingProject = "";
+    if (restoring) {
+      selected.value = stack + "/" + file;
+      void revealSelected();
+      return;
+    }
+  }
   if (stack && (sections.value.stacks || old[0])) void locate(stack, file);
 }, { immediate: true });
 
@@ -133,7 +156,7 @@ function toggleFolder(row: ProjectRow) {
   void toggle(row);
 }
 
-defineExpose({ refresh, locate });
+defineExpose({ refresh, locate, collapseAll });
 </script>
 
 <template>

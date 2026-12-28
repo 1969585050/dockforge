@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, shallowRef, watch } from "vue";
+import { computed, onMounted, ref, shallowRef, toRef, watch } from "vue";
+import { useWorkspaceState } from "../composables/useWorkspaceState";
 import { ArrowDownToLine, RefreshCw, Trash2, WrapText } from "lucide-vue-next";
 import { api } from "../api/tauri";
 import { useRowWindow } from "../composables/useRowWindow";
@@ -24,7 +25,7 @@ const emit = defineEmits<{
 }>();
 
 const bodyEl = ref<HTMLElement | null>(null);
-const wrapLines = ref(false);
+const wrapLines = toRef(useWorkspaceState(), "wrapLines");
 const lines = shallowRef<ProjectLogLine[]>([]);
 const loading = ref(false);
 const error = ref("");

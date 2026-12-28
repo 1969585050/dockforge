@@ -14,6 +14,16 @@ function entry(name: string, isDirectory = false): StackFileEntry {
 describe("项目树", () => {
   afterEach(() => vi.restoreAllMocks());
 
+  it("刷新只恢复仍存在且父目录已展开的路径，跳过失效目录和已折叠的项目", async () => {
+    const read = vi.spyOn(api, "listStackEntries")
+      .mockResolvedValueOnce([entry("docs", true), entry("src", true)])
+      .mockResolvedValueOnce([entry("file.md")]);
+    const tree = useProjectTree(() => [stack, { ...stack, name: "db" }]);
+    await tree.restoreFolders(["app/", "app/docs", "app/removed", "db/sub", "gone/"]);
+    expect(read.mock.calls).toEqual([["app", ""], ["app", "docs"]]);
+    expect([...tree.folders.keys()]).toEqual(["app/", "app/docs"]);
+  });
+
   it("定位文件时只读取祖先目录，折叠后释放对应的子树", async () => {
     const read = vi.spyOn(api, "listStackEntries")
       .mockResolvedValueOnce([entry(".data", true), entry("docs", true)])

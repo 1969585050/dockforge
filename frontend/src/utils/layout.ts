@@ -149,9 +149,15 @@ export function readStoredLayout(viewportWidth: number, viewportHeight: number):
   }
 }
 
-export function writeStoredLayout(layout: UiLayoutConfig): void {
+export function hasPendingLayout(): boolean {
   try {
-    localStorage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(layout));
+    return JSON.parse(localStorage.getItem(LAYOUT_STORAGE_KEY) ?? "null")?.pending === true;
+  } catch { return false; }
+}
+
+export function writeStoredLayout(layout: UiLayoutConfig, pending = false): void {
+  try {
+    localStorage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify({ ...layout, pending }));
   } catch {
     // ignore storage quota errors
   }

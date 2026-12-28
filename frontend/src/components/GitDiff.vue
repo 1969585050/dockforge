@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, shallowRef, useTemplateRef, watch } from "vue";
+import { computed, nextTick, shallowRef, toRef, useTemplateRef, watch } from "vue";
+import { useWorkspaceState } from "../composables/useWorkspaceState";
 import { ArrowDown, ArrowUp, Columns2, FileText, GitCommitHorizontal, Square, X } from "lucide-vue-next";
 import type { CodeView, CodeViewOptions } from "@pierre/diffs";
 import { api } from "../api/tauri";
@@ -11,7 +12,7 @@ defineEmits<{ close: [] }>();
 const host = useTemplateRef<HTMLElement>("diff");
 const view = shallowRef<ReturnType<typeof prepareDiff>>();
 const message = shallowRef("");
-const split = shallowRef(true);
+const split = toRef(useWorkspaceState(), "splitDiff");
 const selected = shallowRef(-1);
 const count = computed(() => view.value?.targets.length ?? 0);
 const before = computed(() => props.range

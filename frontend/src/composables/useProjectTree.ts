@@ -103,7 +103,7 @@ export function useProjectTree(stacks: () => StackSummary[]) {
     }
   }
 
-  async function expandAll() {
+  async function expandFolders(only?: Set<string>) {
     if (expanding.value) return;
     expanding.value = true;
     const id = ++generation;
@@ -112,6 +112,7 @@ export function useProjectTree(stacks: () => StackSummary[]) {
       await readBatches(queue, async ({ stack, path, parent }) => {
         if (parent && !folders.has(parent)) return;
         const key = stack + "/" + path;
+        if (only && !only.has(key)) return;
         if (!folders.get(key)?.entries) await load(stack, path);
         if (id !== generation) return;
         for (const entry of folders.get(key)?.entries ?? []) {
@@ -132,5 +133,9 @@ export function useProjectTree(stacks: () => StackSummary[]) {
     });
   }
 
-  return { folders, selected, current, rows, select, toggle, reveal, refresh, expanding, expandAll, collapseAll };
+  return {
+    folders, selected, current, rows, select, toggle, reveal, refresh, expanding, collapseAll,
+    expandAll: () => expandFolders(),
+    restoreFolders: (keys: string[]) => expandFolders(new Set(keys)),
+  };
 }

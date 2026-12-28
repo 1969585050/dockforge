@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { computed, shallowRef, useTemplateRef, watch } from "vue";
+import { computed, toRef, useTemplateRef, watch } from "vue";
+import { useWorkspaceState } from "../composables/useWorkspaceState";
 import { Box, LayoutGrid, X } from "lucide-vue-next";
 import type { DockerOverview, ServiceSelection } from "../types/dockforge";
 import { composeTabs, mergeTabs, viewKey, type ServiceView, type TabMode } from "../utils/serviceMenu";
 
 const props = defineProps<{ overview: DockerOverview; selected: ServiceSelection }>();
 const emit = defineEmits<{ select: [target: ServiceSelection] }>();
-const tabs = shallowRef<ServiceView[]>([]);
+const tabs = toRef(useWorkspaceState(), "serviceTabs");
 const active = computed(() => viewKey(props.selected));
 const strip = useTemplateRef<HTMLElement>("strip");
 
@@ -35,7 +36,7 @@ watch(() => props.overview, overview => {
   if (index >= 0 && !remaining.some(t => t.key === active.value)) {
     emit("select", remaining[Math.min(index, remaining.length - 1)]?.selection ?? null);
   }
-});
+}, { immediate: true });
 watch([active, tabs], () => {
   strip.value?.querySelector(".active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
 }, { flush: "post" });

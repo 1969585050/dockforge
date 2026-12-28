@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef } from "vue";
+import { computed, toRefs } from "vue";
+import { useWorkspaceState } from "../composables/useWorkspaceState";
 import { Box, ChevronDown, ChevronRight, HardDrive, Layers, LayoutGrid, Network, Server } from "lucide-vue-next";
 import type { ContainerInfo, DockerOverview, DockerView, ServiceSelection, SidebarSectionsState, StackSummary } from "../types/dockforge";
 import type { ContextMenuTarget } from "../utils/contextMenu";
@@ -28,8 +29,7 @@ interface TreeItem {
   target: ContextMenuTarget;
 }
 
-const dockerExpanded = shallowRef(true);
-const expandedProjects = ref(new Set<string>());
+const { dockerExpanded, expandedProjects } = toRefs(useWorkspaceState());
 
 function containerItem(container: ContainerInfo): TreeItem {
   return {
@@ -85,14 +85,15 @@ const groups = computed(() => {
 type Group = (typeof groups.value)[number];
 
 function isExpanded(group: Group) {
-  return "project" in group ? expandedProjects.value.has(group.project) : sections.value[group.key];
+  return "project" in group ? expandedProjects.value.includes(group.project) : sections.value[group.key];
 }
 
 function toggle(group: Group) {
   if ("project" in group) {
     const projects = expandedProjects.value;
-    if (projects.has(group.project)) projects.delete(group.project);
-    else projects.add(group.project);
+    const index = projects.indexOf(group.project);
+    if (index >= 0) projects.splice(index, 1);
+    else projects.push(group.project);
   } else {
     sections.value = { ...sections.value, [group.key]: !sections.value[group.key] };
   }
