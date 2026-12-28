@@ -25,7 +25,6 @@ import NewEntryDialog from "./components/NewEntryDialog.vue";
 import StackWorkspace from "./components/StackWorkspace.vue";
 import DockerViewTabs from "./components/DockerViewTabs.vue";
 import ImageLibrary from "./components/ImageLibrary.vue";
-import NetworkTopology from "./components/NetworkTopology.vue";
 import { networkRemovalProblem, type NetworkDrop } from "./utils/networkTopology";
 import CreateNetworkDialog from "./components/CreateNetworkDialog.vue";
 import { dockerViews, type DockerView } from "./types/dockforge";
@@ -208,6 +207,7 @@ function toggleSidebar(panel: Sidebar) {
   if (showCommit.value) void refreshGit();
 }
 const previewPath = shallowRef("");
+const NetworkTopology = defineAsyncComponent(() => import("./components/NetworkTopology.vue"));
 const networkTopology = useTemplateRef<InstanceType<typeof NetworkTopology>>("networkTopology");
 const NetworkConnectionDialog = defineAsyncComponent(() => import("./components/NetworkConnectionDialog.vue"));
 const networkDrop = shallowRef<NetworkDrop>();

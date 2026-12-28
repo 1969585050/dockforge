@@ -42,7 +42,28 @@ type Endpoint = { container: ContainerInfo; network: NetworkInfo; addresses: str
 const palette = ["#70a7fa", "#5ec7ae", "#c493f6", "#e6ab62", "#62bedb", "#dd82a1"];
 const matches = (q: string, ...parts: (string | undefined)[]) => parts.some(part => part?.toLowerCase().includes(q));
 
-export function topologyGraph(overview: Pick<DockerOverview, "networks" | "containers">, scope: string, query: string) {
+// 只让前半段参与省略，保留 Compose 服务名和实例编号。
+export function topologyName(name: string) {
+  if (name.length <= 12) return [name];
+  const tail = name.match(/[-_.][a-zA-Z0-9]{2,10}(?:[-_]\d{1,3})?$/)?.[0] ?? name.slice(-8);
+  return [name.slice(0, -tail.length), tail];
+}
+
+export function topologyLayout(viewWidth: number) {
+  const gap = 22;
+  const width = Math.max(168, Math.min(1028, viewWidth - 32));
+  const columns = Math.max(1, Math.floor((width + gap) / (168 + gap)));
+  const card = Math.min(188, Math.floor((width + gap) / columns) - gap);
+  return { width, card, gap, columns };
+}
+
+export function topologyDrop(from: string, to: string, networks: ReadonlySet<string>): NetworkDrop | undefined {
+  if (!from || !to || from === to) return;
+  if (networks.has(from)) return networks.has(to) ? undefined : { containerId: to, networkId: from };
+  return networks.has(to) ? { containerId: from, networkId: to } : { containerId: from, peerId: to };
+}
+
+export function topologyGraph(overview: Pick<DockerOverview, "networks" | "containers">, scope: string, query: string, viewWidth = 320) {
   const { networks, containers } = overview;
   const byId = new Map(networks.map(n => [n.id, n]));
   const byName = new Map<string, NetworkInfo | null>();
@@ -88,43 +109,64 @@ export function topologyGraph(overview: Pick<DockerOverview, "networks" | "conta
     peers.get(container.id)!.push(link);
   }
 
-  // 以网络为一组排列。多网卡容器只绘制一次，其余网络连到对应的地址行。
+  // 网络在上，容器在下。按整组换行，同一容器只摆放一次。
+  const layout = topologyLayout(viewWidth);
+  const { card, gap, width, columns } = layout;
+  const step = card + gap;
   const visible = candidates.filter(n => matched.has(n.id) || groups.has(n.id))
     .sort((a, b) => Number(groups.has(b.id)) - Number(groups.has(a.id)));
   const colors = new Map(networks.map((n, i) => [n.id, palette[i % palette.length]]));
   const placed = new Set<string>();
-  const boxes: { container: ContainerInfo; y: number; height: number; links: Endpoint[] }[] = [];
-  let y = 20;
+  function box(container: ContainerInfo) {
+    const links = peers.get(container.id) ?? [];
+    return { container, links, x: 0, y: 0, height: 34 + Math.max(1, links.length) * 20 };
+  }
   const hubs = visible.map(network => {
     const linked = groups.get(network.id) ?? [];
     const members = linked.filter(l => !placed.has(l.container.id)).map(l => {
       placed.add(l.container.id);
-      const links = peers.get(l.container.id)!;
-      return { container: l.container, y: 0, height: 40 + links.length * 20, links };
+      return box(l.container);
     });
-    const total = members.reduce((sum, box) => sum + box.height + 12, -12);
-    const height = 78;
-    const band = Math.max(height, total);
-    let top = y + (band - total) / 2;
-    for (const box of members) {
-      box.y = top;
-      top += box.height + 12;
-      boxes.push(box);
-    }
-    const hub = { network, y: y + (band - height) / 2, height, count: linked.length, color: colors.get(network.id)! };
-    y += band + 20;
-    return hub;
+    return { network, color: colors.get(network.id)!, count: linked.length, x: 0, y: 0, height: 70, members,
+      slots: Math.max(1, Math.min(columns, members.length)) };
   });
-  // 没有可匹配网络的容器也属于全局视图，保留节点，不推断连线。
-  const last = boxes.at(-1);
-  let top = last ? last.y + last.height + 12 : 20;
-  for (const container of standalone) {
-    boxes.push({ container, y: top, height: 60, links: [] });
-    top += 72;
+  function placeRow(items: ReturnType<typeof box>[], center: number, top: number) {
+    const left = center - (Math.min(columns, items.length) * step - gap) / 2;
+    let bottom = top;
+    for (let i = 0; i < items.length; i += columns) {
+      const row = items.slice(i, i + columns);
+      for (const [j, item] of row.entries()) {
+        item.x = Math.round(left + j * step);
+        item.y = top;
+        bottom = Math.max(bottom, top + item.height);
+      }
+      top = bottom + 36;
+    }
+    return bottom;
   }
-  const origins = new Map(hubs.map(h => [h.network.id, h.y + h.height / 2]));
-  const links = boxes.flatMap(box => box.links.map((link, i) => ({
-    ...link, color: colors.get(link.network.id)!, from: origins.get(link.network.id)!, to: box.y + 40 + 20 * i,
-  })));
-  return { networks: hubs, containers: boxes, links, height: Math.max(y, top + 8), colors };
+  let y = 10;
+  for (let i = 0; i < hubs.length;) {
+    let end = i, used = 0;
+    while (end < hubs.length && used + hubs[end].slots <= columns && !!hubs[i].count === !!hubs[end].count) {
+      used += hubs[end++].slots;
+    }
+    let left = (width - (used * step - gap)) / 2, bottom = y;
+    for (const hub of hubs.slice(i, end)) {
+      const center = left + (hub.slots * step - gap) / 2;
+      hub.x = Math.round(center - card / 2);
+      hub.y = y;
+      const base = y + hub.height;
+      bottom = Math.max(bottom, hub.members.length ? placeRow(hub.members, center, base + 38) : base);
+      left += hub.slots * step;
+    }
+    y = bottom + 18;
+    i = end;
+  }
+  const loose = standalone.map(box);
+  if (loose.length) y = placeRow(loose, width / 2, y) + 10;
+  const boxes = [...hubs.flatMap(h => h.members), ...loose];
+  return { networks: hubs, containers: boxes, links: boxes.flatMap(b => b.links), layout, height: y, colors };
 }
+
+export type TopologyGraph = ReturnType<typeof topologyGraph>;
+export type TopologyLink = TopologyGraph["links"][number];

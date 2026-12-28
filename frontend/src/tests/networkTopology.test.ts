@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { h } from "vue";
 import { renderToString } from "vue/server-renderer";
 import NetworkTopology from "../components/NetworkTopology.vue";
-import { connectionTargets, networkRemovalProblem, topologyGraph } from "../utils/networkTopology";
+import { connectionTargets, networkRemovalProblem, topologyDrop, topologyGraph, topologyLayout, topologyName } from "../utils/networkTopology";
 import type { ContainerInfo, NetworkInfo } from "../types/dockforge";
 
 const net = (id: string, name = id): NetworkInfo => ({
@@ -19,6 +19,62 @@ const overview = {
     container("other", "other", "public")],
 };
 describe("网络拓扑", () => {
+  it("节点随面板排列且限制宽度，同项目前缀的服务保留名称末尾", () => {
+    for (const width of [350, 400, 649, 1000]) {
+      const layout = topologyLayout(width);
+      expect(layout.width).toBeLessThan(width);
+      expect(layout.card).toBeLessThanOrEqual(188);
+      expect(layout.columns * layout.card + (layout.columns - 1) * layout.gap).toBeLessThanOrEqual(layout.width);
+    }
+    for (const suffix of ["-mysql-1", "-redis-1", "_default", "-embedding-1"]) {
+      const name = "henan-barter-java-dev" + suffix;
+      const parts = topologyName(name);
+      expect(parts.join("")).toBe(name);
+      expect(parts.at(-1)).toBe(suffix);
+    }
+    expect(topologyName("bridge")).toEqual(["bridge"]);
+  });
+
+  it("端口可双向连线，容器之间保持发起方向，空白、自己和网络间不触发挂载", () => {
+    const networks = new Set(["public", "private"]);
+    const target = { containerId: "db", networkId: "public" };
+    expect(topologyDrop("db", "public", networks)).toEqual(target);
+    expect(topologyDrop("public", "db", networks)).toEqual(target);
+    expect(topologyDrop("db", "proxy", networks)).toEqual({ containerId: "db", peerId: "proxy" });
+    for (const [from, to] of [["db", ""], ["", "public"], ["db", "db"], ["public", "private"]]) {
+      expect(topologyDrop(from, to, networks)).toBeUndefined();
+    }
+  });
+
+  it("网络在上、容器在下，同网容器优先并排，跨行节点互不覆盖", () => {
+    const data = { networks: [net("a"), net("b"), net("free")],
+      containers: Array.from({ length: 8 }, (_, i) => container("peer" + i, "", i < 6 ? "a" : "b")) };
+    for (const width of [350, 400, 649, 980]) {
+      const graph = topologyGraph(data, "all", "", width);
+      const { card, columns } = graph.layout;
+      const nodes = [...graph.networks, ...graph.containers];
+      for (const [i, n] of nodes.entries()) {
+        expect(n.x).toBeGreaterThanOrEqual(0);
+        expect(n.x + card).toBeLessThanOrEqual(graph.layout.width);
+        for (const other of nodes.slice(i + 1)) {
+          expect(Math.abs(n.x - other.x) >= card || n.y + n.height <= other.y || other.y + other.height <= n.y).toBe(true);
+        }
+      }
+      const [first, second] = graph.containers;
+      expect(first.y).toBeGreaterThan(graph.networks[0].y + graph.networks[0].height);
+      expect(first.y === second.y).toBe(columns > 1);
+      expect(graph.containers[columns].y).toBeGreaterThan(first.y + first.height);
+      expect(graph.links).toHaveLength(8);
+    }
+  });
+
+  it("多网卡容器只占一个节点，每条线连接对应网络的端口", () => {
+    const graph = topologyGraph(overview, "all", "", 649);
+    const proxy = graph.containers.filter(item => item.container.id === "proxy");
+    expect(proxy).toHaveLength(1);
+    expect(proxy[0].links.map(link => link.network.id)).toEqual(["public", "private"]);
+    expect(proxy[0].height - graph.containers.find(item => item.container.id === "db")!.height).toBe(20);
+  });
   it("删除网络检查全部容器，不受搜索结果和项目范围影响", () => {
     for (const name of ["bridge", "host", "none"]) expect(networkRemovalProblem(net(name), [])).toContain("内置");
     expect(networkRemovalProblem(net("public"), overview.containers)).toContain("2 个容器");
