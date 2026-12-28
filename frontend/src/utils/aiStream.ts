@@ -1,3 +1,5 @@
+import { Lexer, type Tokens } from "marked";
+
 export function batchText(append: (text: string) => void) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let pending = "";
@@ -24,7 +26,49 @@ function inline(text: string) {
 }
 
 const fence = /^\s*\x60{3}([^\s\x60]*)\s*$/;
-type Block = { language?: string; text: string; parts: ReturnType<typeof inline> };
+type Parts = ReturnType<typeof inline>;
+export type ReplyTable = { headers: string[]; rows: Parts[][]; align: Tokens.Table["align"] };
+type Block = { language?: string; text: string; parts: Parts; table?: ReplyTable };
+
+function possibleDivider(line: string) {
+  return line.includes("|") && line.includes("-") && /^[-|: \t]+$/.test(line);
+}
+
+function tableCell(cell: Tokens.TableCell) {
+  if (!cell.text) return [];
+  return inline(cell.text).map(part => part.tag === "code" ? part
+    : { ...part, text: part.text.replace(/<br\s*\/?>/gi, "\n") });
+}
+
+// 只取 GFM 表格的结构，所有单元格仍用 Vue 文本插值，模型返回的 HTML 不执行。
+function splitTables(block: Block): Block[] {
+  const blocks: Block[] = [];
+  let start = 0;
+  function prose(text: string) {
+    const value = text.replace(/^\n+|\n+$/g, "");
+    if (value) blocks.push({ text: value, parts: inline(value) });
+  }
+  for (const token of Lexer.lex(block.text, { gfm: true })) {
+    if (token.type !== "table") continue;
+    const at = block.text.indexOf(token.raw, start);
+    if (at < 0) continue;
+    const table = token as Tokens.Table;
+    const lines = table.raw.trimEnd().split("\n");
+    // 模型有时省略表格与后文之间的空行，不把说明文字塞进第一列。
+    const end = lines.findIndex((line, i) => i > 1 && !line.includes("|"));
+    const text = end < 0 ? table.raw.trimEnd() : lines.slice(0, end).join("\n");
+    prose(block.text.slice(start, at));
+    blocks.push({ text, parts: [], table: {
+      headers: table.header.map(cell => tableCell(cell).map(part => part.text).join("")),
+      rows: table.rows.slice(0, end < 0 ? undefined : end - 2).map(row => row.map(tableCell)),
+      align: table.align,
+    } });
+    start = at + text.length;
+  }
+  if (!blocks.length) return [block];
+  prose(block.text.slice(start));
+  return blocks;
+}
 
 // 只有收到换行后才提交该行的解析结果，避免把分段传来的围栏、语言名或 CRLF 提前定型。
 export function createReplyParser() {
@@ -36,6 +80,7 @@ export function createReplyParser() {
   let hasLine = false;
   let parts: Block["parts"] = [];
   let multilineHeading = false;
+  let hasDivider = false;
 
   function block(tail?: string): Block {
     const suffix = tail === undefined ? "" : (hasLine ? "\n" : "") + tail;
@@ -51,6 +96,12 @@ export function createReplyParser() {
     parts = [];
     hasLine = false;
     multilineHeading = false;
+    hasDivider = false;
+  }
+
+  function render(tail?: string) {
+    const current = block(tail);
+    return !language && (hasDivider || (tail && possibleDivider(tail))) ? splitTables(current) : [current];
   }
 
   return (answer: string) => {
@@ -66,21 +117,32 @@ export function createReplyParser() {
       cursor = end + 1;
       const match = line.match(fence);
       if (match) {
-        if (hasLine) completed.push(block());
+        if (hasLine) completed.push(...render());
         resetBlock();
         language = language === undefined ? match[1] || "code" : undefined;
-      } else {
-        const addition = (hasLine ? "\n" : "") + line;
-        text += addition;
-        hasLine = true;
-        if (!language) {
-          multilineHeading ||= /^#{1,5}\s*$/.test(line);
-          for (const part of inline(addition)) parts.push(part);
+        continue;
+      }
+      if (hasDivider && !line.trim()) {
+        // 完整表格只解析到段落结束，后续流式输出复用已有行。
+        const blocks = render();
+        if (blocks.some(item => item.table)) {
+          completed.push(...blocks);
+          resetBlock();
+          continue;
         }
+        hasDivider = false;
+      }
+      const addition = (hasLine ? "\n" : "") + line;
+      text += addition;
+      hasLine = true;
+      if (!language) {
+        hasDivider ||= possibleDivider(line);
+        multilineHeading ||= /^#{1,5}\s*$/.test(line);
+        for (const part of inline(addition)) parts.push(part);
       }
     }
     const tail = answer.slice(cursor);
-    if (!fence.test(tail)) return [...completed, block(tail)];
-    return hasLine ? [...completed, block()] : completed.slice();
+    if (!fence.test(tail)) return [...completed, ...render(tail)];
+    return hasLine ? [...completed, ...render()] : completed.slice();
   };
 }

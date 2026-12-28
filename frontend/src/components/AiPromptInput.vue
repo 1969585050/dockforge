@@ -80,6 +80,7 @@ defineExpose({ focus: () => input.value?.focus() });
 .reply-choices button { max-width: 100%; min-height: 26px; padding: 4px 9px; white-space: normal; overflow-wrap: anywhere; text-align: left; font-size: 12px; background: #273958; border-color: #3d5b84; color: #c9ddff; }
 .reply-choices .custom { background: transparent; color: var(--text); border-color: var(--border-strong); }
 .reply-choices button:hover { background: var(--bg-active); }
+.reply-choices ~ textarea:placeholder-shown { min-height: 34px; height: 34px; }
 textarea { display: block; width: 100%; min-height: 63px; max-height: 25vh; field-sizing: content; resize: none; padding: 4px 5px 8px; line-height: 1.6; background: transparent; border: 0; color: #e1e4eb; }
 textarea::placeholder { color: #9399a4; }
 [role=listbox] { position: absolute; bottom: calc(100% + 10px); left: -6px; right: -6px; z-index: 4; padding: 5px; border: 1px solid #494f59; border-radius: 9px; background: #27292e; box-shadow: 0 6px 22px #0006; }
