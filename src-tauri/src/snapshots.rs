@@ -31,16 +31,7 @@ impl DockerSnapshots {
         }
         let value = match DockerEngine::connect_local() {
             Ok(engine) => engine.overview().await,
-            Err(err) => DockerOverview {
-                connected: false,
-                server_version: None,
-                api_version: None,
-                error: Some(err.to_string()),
-                containers: Vec::new(),
-                images: Vec::new(),
-                volumes: Vec::new(),
-                networks: Vec::new(),
-            },
+            Err(err) => DockerOverview::disconnected(err),
         };
         *slot = Some(Snapshot {
             value: value.clone(),

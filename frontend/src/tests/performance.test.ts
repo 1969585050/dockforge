@@ -2,7 +2,7 @@ import { Text } from "@codemirror/state";
 import { expect, it, vi } from "vitest";
 import { rowWindow } from "../composables/useRowWindow";
 import type { TaskLogEvent } from "../types/dockforge";
-import { editorText, gutterActionsFor } from "../utils/cmSetup";
+import { editorText, runTargetsFor } from "../utils/cmSetup";
 import { appendTaskLogs } from "../utils/consoleFormat";
 import { refreshQueue } from "../utils/refresh";
 import { batchText, createReplyParser } from "../utils/aiStream";
@@ -10,13 +10,20 @@ import { batchText, createReplyParser } from "../utils/aiStream";
 it("相同文档只读取一次，修改后更新服务名，其他文件不分析行号栏", () => {
   const doc = Text.of(["services:", "  app:", "    image: nginx"]);
   const flatten = vi.spyOn(doc, "toString");
-  expect(gutterActionsFor(".env")(doc).size).toBe(0);
+  const envTargets = runTargetsFor(".env");
+  expect(envTargets(doc).actions.size).toBe(0);
+  expect(envTargets(Text.of(["PORT=9000"]))).toBe(envTargets(doc));
   expect(flatten).not.toHaveBeenCalled();
-  const actions = gutterActionsFor("compose.yaml");
-  for (let i = 0; i < 40; ++i) expect(actions(doc).get(2)).toMatchObject({ serviceName: "app" });
+  const targets = runTargetsFor("compose.yaml");
+  const first = targets(doc);
+  expect(first.actions.get(2)).toMatchObject({ serviceName: "app" });
+  expect(first.serviceAtLine(3)).toBe("app");
+  for (let i = 0; i < 40; ++i) expect(targets(doc)).toBe(first);
   expect(editorText(doc)).toContain("app");
   expect(flatten).toHaveBeenCalledTimes(1);
-  expect(actions(doc.replace(12, 15, Text.of(["web"]))).get(2)).toMatchObject({ serviceName: "web" });
+  const edited = targets(doc.replace(12, 15, Text.of(["web"])));
+  expect(edited.actions.get(2)).toMatchObject({ serviceName: "web" });
+  expect(edited.serviceAtLine(3)).toBe("web");
 });
 
 it("批量日志滚动保留最近 2000 条，末尾事件不丢失，清空后从头记录", () => {

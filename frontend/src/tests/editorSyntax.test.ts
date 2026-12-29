@@ -1,10 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { languageLabelForFile } from "../utils/cmSetup";
-import {
-  extractGutterActions,
-  findServiceAtLine,
-  highlightCodeToHtml,
-} from "../utils/editorSyntax";
+import { syntaxTree } from "@codemirror/language";
+import { EditorState } from "@codemirror/state";
+import { highlightTree } from "@lezer/highlight";
+import { ideaHighlightStyle, languageForFile, languageLabelForFile } from "../utils/cmSetup";
+import { parseRunTargets } from "../utils/editorSyntax";
 
 const RUSTFS_COMPOSE = `services:
   volume-permission-helper:
@@ -27,7 +26,7 @@ volumes:
 
 describe("editorSyntax utilities", () => {
   it("extracts compose services gutter actions and ignores top-level volumes", () => {
-    const actions = extractGutterActions("compose.yaml", RUSTFS_COMPOSE);
+    const { actions } = parseRunTargets("compose.yaml", RUSTFS_COMPOSE);
     expect(actions.get(1)).toEqual({ kind: "compose_all" });
     expect(actions.get(2)).toEqual({
       kind: "compose_service",
@@ -44,20 +43,18 @@ describe("editorSyntax utilities", () => {
 
   it("extracts dockerfile build action on first FROM", () => {
     const df = "# demo\nFROM alpine:3.20\nFROM busybox:latest\n";
-    const actions = extractGutterActions("Dockerfile", df);
+    const { actions, serviceAtLine } = parseRunTargets("Dockerfile", df);
     expect(actions.get(2)).toEqual({ kind: "dockerfile_build" });
     expect(actions.get(3)).toBeUndefined();
+    expect(serviceAtLine(2)).toBeNull();
   });
 
-  it("escapes html and highlights yaml keys and vars", () => {
-    const html = highlightCodeToHtml(
-      "compose.yaml",
-      'image: "rustfs/rustfs:<tag>"\nport: ${PORT:-9000}\n',
-    );
-    expect(html).toContain("&lt;tag&gt;");
-    expect(html).not.toContain("<tag>");
-    expect(html).toContain("tok-key");
-    expect(html).toContain("tok-var");
+  it("uses the editor's CodeMirror highlighter without changing literal YAML values", () => {
+    const doc = 'image: "rustfs/rustfs:<tag>"\nport: "${PORT:-9000}"';
+    const state = EditorState.create({ doc, extensions: [languageForFile("compose.yaml")] });
+    const tokens: string[] = [];
+    highlightTree(syntaxTree(state), ideaHighlightStyle, (from, to) => tokens.push(doc.slice(from, to)));
+    expect(tokens).toEqual(expect.arrayContaining(["image", "port", '"rustfs/rustfs:<tag>"', '"${PORT:-9000}"']));
   });
 
   it("maps file names to language labels", () => {
@@ -68,12 +65,21 @@ describe("editorSyntax utilities", () => {
   });
 
   it("finds compose service at any line inside its block", () => {
-    expect(findServiceAtLine("compose.yaml", RUSTFS_COMPOSE, 1)).toBeNull();
-    expect(findServiceAtLine("compose.yaml", RUSTFS_COMPOSE, 2)).toBe("volume-permission-helper");
-    expect(findServiceAtLine("compose.yaml", RUSTFS_COMPOSE, 6)).toBe("volume-permission-helper");
-    expect(findServiceAtLine("compose.yaml", RUSTFS_COMPOSE, 9)).toBe("rustfs");
-    expect(findServiceAtLine("compose.yaml", RUSTFS_COMPOSE, 12)).toBe("rustfs");
-    expect(findServiceAtLine("compose.yaml", RUSTFS_COMPOSE, 16)).toBeNull();
-    expect(findServiceAtLine("Dockerfile", "FROM alpine\n", 1)).toBeNull();
+    const { serviceAtLine } = parseRunTargets("compose.yaml", RUSTFS_COMPOSE);
+    expect(serviceAtLine(1)).toBeNull();
+    expect(serviceAtLine(2)).toBe("volume-permission-helper");
+    expect(serviceAtLine(6)).toBe("volume-permission-helper");
+    expect(serviceAtLine(9)).toBe("rustfs");
+    expect(serviceAtLine(12)).toBe("rustfs");
+    expect(serviceAtLine(16)).toBeNull();
+  });
+
+  it("keeps gutter and menu targets aligned on comments, blank lines and new sections", () => {
+    const lines = ["services:", "  web:", "    labels:", "      name: demo", "# comment", "", "  worker:", "networks:", "  external:"];
+    const { actions, serviceAtLine } = parseRunTargets("deploy/compose.dev.yml", lines.join("\r\n"));
+    expect([...actions.keys()]).toEqual([1, 2, 7]);
+    expect(lines.map((_, i) => serviceAtLine(i + 1))).toEqual([null, "web", "web", "web", "web", "web", "worker", null, null]);
+    expect(parseRunTargets("config.yaml", lines.join("\n")).actions.size).toBe(0);
+    expect(parseRunTargets("compose.yml", "services:\n  api:").serviceAtLine(3)).toBeNull();
   });
 });

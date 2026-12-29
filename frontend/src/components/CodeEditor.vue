@@ -38,8 +38,8 @@ import {
   ideaSyntaxExtension,
   languageForFile,
   languageLabelForFile,
+  runTargetsFor,
 } from "../utils/cmSetup";
-import { findServiceAtLine } from "../utils/editorSyntax";
 
 const props = defineProps<{
   modelValue: string;
@@ -66,6 +66,7 @@ const hostEl = ref<HTMLElement | null>(null);
 let view: EditorView | null = null;
 let syncingFromProp = false;
 
+const getTargets = computed(() => runTargetsFor(props.fileName));
 const languageLabel = computed(() => languageLabelForFile(props.fileName));
 
 function emitCursor(line: number, col: number, selected: number) {
@@ -88,7 +89,7 @@ function buildEditorState(doc: string, fileName: string, disabled: boolean): Edi
     doc,
     extensions: [
       lineNumbers(),
-      createRunGutter(fileName, {
+      createRunGutter(getTargets.value, {
         onComposeAll: () => emit("run-compose-all"),
         onComposeService: (svc) => emit("run-compose-service", svc),
         onDockerfileBuild: () => emit("run-dockerfile"),
@@ -175,7 +176,7 @@ function handleContextMenu(e: MouseEvent) {
   const hitPos = view.posAtCoords({ x: e.clientX, y: e.clientY });
   const targetPos = hitPos ?? view.state.selection.main.head;
   const lineNo = view.state.doc.lineAt(targetPos).number;
-  const serviceName = findServiceAtLine(props.fileName, editorText(view.state.doc), lineNo);
+  const serviceName = getTargets.value(view.state.doc).serviceAtLine(lineNo);
   const sel = view.state.selection.main;
   const hasSelection = Math.abs(sel.to - sel.from) > 0;
   emit("editor-context-menu", {

@@ -26,6 +26,14 @@ pub fn secret_account_key(remote_url: &str) -> String {
     }
 }
 
+fn config_account(config: &SyncConfig) -> String {
+    if config.provider == GitProvider::S3 {
+        s3_secret_account_key(&config.s3_endpoint, &config.s3_bucket)
+    } else {
+        secret_account_key(&config.remote_url)
+    }
+}
+
 #[derive(Clone)]
 pub struct GitSyncEngine {
     secrets: Arc<dyn SecretStore>,
@@ -36,50 +44,36 @@ impl GitSyncEngine {
         Self { secrets }
     }
 
-    pub fn save_token(&self, remote_url: &str, token: &str) -> Result<()> {
-        let account = secret_account_key(remote_url);
-        if token.trim().is_empty() {
-            self.secrets.delete_secret(SECRET_SERVICE_NAME, &account)
+    fn store_token(&self, account: &str, token: &str) -> Result<()> {
+        let token = token.trim();
+        if token.is_empty() {
+            self.secrets.delete_secret(SECRET_SERVICE_NAME, account)
         } else {
-            self.secrets
-                .set_secret(SECRET_SERVICE_NAME, &account, token.trim())
+            self.secrets.set_secret(SECRET_SERVICE_NAME, account, token)
         }
+    }
+
+    fn token(&self, account: &str) -> Option<String> {
+        self.secrets
+            .get_secret(SECRET_SERVICE_NAME, account)
+            .ok()
+            .flatten()
+    }
+
+    pub fn save_token(&self, remote_url: &str, token: &str) -> Result<()> {
+        self.store_token(&secret_account_key(remote_url), token)
     }
 
     pub fn has_token(&self, remote_url: &str) -> bool {
-        let account = secret_account_key(remote_url);
-        self.secrets
-            .get_secret(SECRET_SERVICE_NAME, &account)
-            .ok()
-            .flatten()
-            .is_some()
+        self.token(&secret_account_key(remote_url)).is_some()
     }
 
     pub fn save_token_for_config(&self, config: &SyncConfig, token: &str) -> Result<()> {
-        let account = if config.provider == GitProvider::S3 {
-            s3_secret_account_key(&config.s3_endpoint, &config.s3_bucket)
-        } else {
-            secret_account_key(&config.remote_url)
-        };
-        if token.trim().is_empty() {
-            self.secrets.delete_secret(SECRET_SERVICE_NAME, &account)
-        } else {
-            self.secrets
-                .set_secret(SECRET_SERVICE_NAME, &account, token.trim())
-        }
+        self.store_token(&config_account(config), token)
     }
 
     pub fn has_token_for_config(&self, config: &SyncConfig) -> bool {
-        let account = if config.provider == GitProvider::S3 {
-            s3_secret_account_key(&config.s3_endpoint, &config.s3_bucket)
-        } else {
-            secret_account_key(&config.remote_url)
-        };
-        self.secrets
-            .get_secret(SECRET_SERVICE_NAME, &account)
-            .ok()
-            .flatten()
-            .is_some()
+        self.token(&config_account(config)).is_some()
     }
 
     pub async fn status(&self, library_dir: &Path, config: &SyncConfig) -> SyncStatus {
@@ -95,31 +89,19 @@ impl GitSyncEngine {
 
         if !git_available {
             return SyncStatus {
-                git_available: false,
-                initialized: false,
-                remote_url: None,
-                branch: None,
-                ahead: 0,
-                behind: 0,
-                changed_files: Vec::new(),
-                has_conflicts: false,
                 has_token,
                 message: Some("未检测到 Git CLI，请先安装 Git".to_string()),
+                ..Default::default()
             };
         }
 
         if !library_dir.join(".git").exists() {
             return SyncStatus {
-                git_available: true,
-                initialized: false,
-                remote_url: None,
+                git_available,
                 branch: Some(config.branch.clone()),
-                ahead: 0,
-                behind: 0,
-                changed_files: Vec::new(),
-                has_conflicts: false,
                 has_token,
                 message: Some("项目目录尚未初始化 Git 同步仓库".to_string()),
+                ..Default::default()
             };
         }
 
@@ -353,12 +335,7 @@ impl GitSyncEngine {
         if !config.remote_url.trim().to_lowercase().starts_with("http") {
             return None;
         }
-        let account = secret_account_key(&config.remote_url);
-        let token = self
-            .secrets
-            .get_secret(SECRET_SERVICE_NAME, &account)
-            .ok()
-            .flatten()?;
+        let token = self.token(&secret_account_key(&config.remote_url))?;
         let username = default_username_for_provider(config.provider, &config.username);
         Some(build_basic_auth_header(&username, &token))
     }
@@ -582,6 +559,27 @@ mod tests {
             commit_author_email: Some("test@dockforge.local".to_string()),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn config_tokens_share_git_accounts_but_keep_s3_buckets_separate() {
+        let engine = GitSyncEngine::new(Arc::new(InMemorySecretStore::default()));
+        let mut config = test_config("https://example.org/demo.git".into());
+        engine.save_token_for_config(&config, "git").unwrap();
+        assert!(engine.has_token(&config.remote_url));
+
+        config.provider = GitProvider::S3;
+        config.s3_endpoint = "https://example.org/".into();
+        config.s3_bucket = "one".into();
+        assert!(!engine.has_token_for_config(&config));
+        engine.save_token_for_config(&config, "s3").unwrap();
+        assert!(engine.has_token_for_config(&config));
+        config.s3_bucket = "two".into();
+        assert!(!engine.has_token_for_config(&config));
+        config.s3_bucket = "one".into();
+        engine.save_token_for_config(&config, " ").unwrap();
+        assert!(!engine.has_token_for_config(&config));
+        assert!(engine.has_token(&config.remote_url));
     }
 
     #[tokio::test]

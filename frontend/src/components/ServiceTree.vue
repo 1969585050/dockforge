@@ -2,7 +2,7 @@
 import { computed, toRefs } from "vue";
 import { useWorkspaceState } from "../composables/useWorkspaceState";
 import { Box, ChevronDown, ChevronRight, HardDrive, Layers, LayoutGrid, Network, Server } from "lucide-vue-next";
-import type { ContainerInfo, DockerOverview, DockerView, ServiceSelection, SidebarSectionsState, StackSummary } from "../types/dockforge";
+import type { ContainerInfo, DockerOverview, DockerResource, DockerView, ServiceSelection, SidebarSectionsState, StackSummary } from "../types/dockforge";
 import type { ContextMenuTarget } from "../utils/contextMenu";
 import { groupContainersByProject } from "../utils/grouping";
 import ContainerIndicator from "./ContainerIndicator.vue";
@@ -22,10 +22,9 @@ const emit = defineEmits<{
   contextMenu: [payload: { x: number; y: number; target: ContextMenuTarget }];
 }>();
 
-type Resource = Exclude<ServiceSelection, { kind: "compose" } | null>;
 interface TreeItem {
   label: string;
-  selection: Resource;
+  selection: DockerResource;
   target: ContextMenuTarget;
 }
 
@@ -107,11 +106,11 @@ function openGroup(group: Group) {
   } else toggle(group);
 }
 
-function resourceKey(item: Resource): string {
+function resourceKey(item: DockerResource): string {
   return item.kind === "volume" ? item.name : item.id;
 }
 
-function isSelected(item: Resource) {
+function isSelected(item: DockerResource) {
   const selected = props.selected;
   return selected?.kind === item.kind && resourceKey(selected) === resourceKey(item);
 }

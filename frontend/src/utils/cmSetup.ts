@@ -6,45 +6,31 @@ import type { Extension, Text } from "@codemirror/state";
 import { EditorView, GutterMarker, gutter } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import {
-  extractGutterActions,
+  parseRunTargets,
   isComposeFile,
   isDockerfile,
   isEnvFile,
   type GutterAction,
 } from "./editorSyntax";
 
-export function languageForFile(fileName: string): Extension {
-  const lower = fileName.toLowerCase();
-  if (isComposeFile(fileName) || lower.endsWith(".yaml") || lower.endsWith(".yml")) {
-    return yaml();
-  }
-  if (isDockerfile(fileName)) {
-    return StreamLanguage.define(dockerFile);
-  }
-  if (isEnvFile(fileName) || lower.endsWith(".properties") || lower.endsWith(".conf")) {
-    return StreamLanguage.define(properties);
-  }
-  return [];
+function isYaml(fileName: string) {
+  return /\.ya?ml$/i.test(fileName);
 }
 
-export function languageLabelForFile(fileName: string): string {
-  const lower = fileName.toLowerCase();
-  if (isComposeFile(fileName) || lower.endsWith(".yaml") || lower.endsWith(".yml")) {
-    return "YAML";
-  }
-  if (isDockerfile(fileName)) {
-    return "Dockerfile";
-  }
-  if (isEnvFile(fileName)) {
-    return "ENV";
-  }
-  if (lower.endsWith(".json")) {
-    return "JSON";
-  }
-  if (lower.endsWith(".md")) {
-    return "Markdown";
-  }
+export function languageLabelForFile(fileName: string) {
+  if (isYaml(fileName)) return "YAML";
+  if (isDockerfile(fileName)) return "Dockerfile";
+  if (isEnvFile(fileName)) return "ENV";
+  if (/\.json$/i.test(fileName)) return "JSON";
+  if (/\.md$/i.test(fileName)) return "Markdown";
   return "纯文本";
+}
+
+export function languageForFile(fileName: string): Extension {
+  if (isYaml(fileName)) return yaml();
+  if (isDockerfile(fileName)) return StreamLanguage.define(dockerFile);
+  if (isEnvFile(fileName) || /\.(properties|conf)$/i.test(fileName)) return StreamLanguage.define(properties);
+  return [];
 }
 
 export const ideaHighlightStyle = HighlightStyle.define([
@@ -164,7 +150,7 @@ export const ideaDarkTheme = EditorView.theme(
 
 export const ideaSyntaxExtension = syntaxHighlighting(ideaHighlightStyle);
 
-export interface RunGutterCallbacks {
+interface RunGutterCallbacks {
   onComposeAll: () => void;
   onComposeService: (serviceName: string) => void;
   onDockerfileBuild: () => void;
@@ -228,25 +214,27 @@ export function editorText(doc: Text) {
   return value;
 }
 
-export function gutterActionsFor(fileName: string) {
-  const runnable = isComposeFile(fileName) || isDockerfile(fileName);
+export function runTargetsFor(fileName: string) {
+  if (!isComposeFile(fileName) && !isDockerfile(fileName)) {
+    const empty = parseRunTargets(fileName, "");
+    return () => empty;
+  }
   let previous: Text | undefined;
-  let actions = new Map<number, GutterAction>();
+  let targets: ReturnType<typeof parseRunTargets>;
   return (doc: Text) => {
-    if (runnable && previous !== doc) {
-      actions = extractGutterActions(fileName, editorText(doc));
+    if (previous !== doc) {
+      targets = parseRunTargets(fileName, editorText(doc));
       previous = doc;
     }
-    return actions;
+    return targets;
   };
 }
 
-export function createRunGutter(fileName: string, callbacks: RunGutterCallbacks): Extension {
-  const getActions = gutterActionsFor(fileName);
+export function createRunGutter(getTargets: ReturnType<typeof runTargetsFor>, callbacks: RunGutterCallbacks): Extension {
   return gutter({
     class: "cm-dockforge-run-gutter",
     lineMarker(view, line) {
-      const actions = getActions(view.state.doc);
+      const { actions } = getTargets(view.state.doc);
       const lineNo = view.state.doc.lineAt(line.from).number;
       const action = actions.get(lineNo);
       return action ? new RunArrowMarker(action, callbacks) : null;

@@ -26,9 +26,9 @@ export function imageRows(overview: DockerOverview) {
   });
 }
 
-export type ImageRow = ReturnType<typeof imageRows>[number];
+type ImageRow = ReturnType<typeof imageRows>[number];
 
-export interface BatchItem {
+interface BatchItem {
   key: string;
   name: string;
   detail: string;

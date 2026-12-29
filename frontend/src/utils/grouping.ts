@@ -14,7 +14,7 @@ export function containerIndicator({ state, status }: Pick<ContainerInfo, "state
   return { tone: "inactive", label: status || state };
 }
 
-export interface ContainerGroup {
+interface ContainerGroup {
   key: string;
   label: string;
   isCompose: boolean;
@@ -101,7 +101,7 @@ export function formatTimestamp(epochSeconds: number): string {
   return d.toLocaleString("zh-CN", { hour12: false });
 }
 
-export interface ContainerEndpoint {
+interface ContainerEndpoint {
   url: string;
   host: string;
   publicPort: number;
@@ -109,12 +109,12 @@ export interface ContainerEndpoint {
   protocol: string;
 }
 
-export interface ProjectEndpoint extends ContainerEndpoint {
+interface ProjectEndpoint extends ContainerEndpoint {
   containerId: string;
   containerName: string;
 }
 
-export interface LogSegment {
+interface LogSegment {
   text: string;
   url?: string;
 }
@@ -187,7 +187,7 @@ export function containerLogLines(containerId: string, text: string): ProjectLog
   return lines.map(line => ({ containerId, containerName: "", line }));
 }
 
-export function resolveClickableLogUrl(rawUrl: string, ports?: PortMapping[]): string {
+function resolveClickableLogUrl(rawUrl: string, ports?: PortMapping[]): string {
   try {
     const parsed = new URL(rawUrl);
     const urlPort = parsed.port ? Number(parsed.port) : parsed.protocol === "https:" ? 443 : 80;

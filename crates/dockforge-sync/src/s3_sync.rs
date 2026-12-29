@@ -256,59 +256,38 @@ impl S3SyncEngine {
     }
 
     pub async fn status(&self, library_dir: &Path, config: &SyncConfig) -> SyncStatus {
-        let has_token = self.has_secret(config);
         let resolved = match self.resolve_config(config) {
             Ok(cfg) => cfg,
             Err(err) => {
                 return SyncStatus {
                     git_available: true,
-                    initialized: false,
                     remote_url: non_empty_option(&config.s3_endpoint),
                     branch: non_empty_option(&config.s3_bucket),
-                    ahead: 0,
-                    behind: 0,
-                    changed_files: Vec::new(),
-                    has_conflicts: false,
-                    has_token,
+                    has_token: self.has_secret(config),
                     message: Some(err.to_string()),
+                    ..Default::default()
                 };
             }
         };
 
-        let exists = match self.head_bucket(&resolved).await {
-            Ok(v) => v,
-            Err(err) => {
-                return SyncStatus {
-                    git_available: true,
-                    initialized: false,
-                    remote_url: Some(resolved.display_remote()),
-                    branch: Some(resolved.display_branch()),
-                    ahead: 0,
-                    behind: 0,
-                    changed_files: Vec::new(),
-                    has_conflicts: false,
-                    has_token,
-                    message: Some(err.to_string()),
-                };
-            }
+        // resolve_config 已从凭据库取到密钥，无需再次查询。
+        let status = SyncStatus {
+            git_available: true,
+            remote_url: Some(resolved.display_remote()),
+            branch: Some(resolved.display_branch()),
+            has_token: true,
+            ..Default::default()
         };
-
-        if !exists {
-            return SyncStatus {
-                git_available: true,
-                initialized: false,
-                remote_url: Some(resolved.display_remote()),
-                branch: Some(resolved.display_branch()),
-                ahead: 0,
-                behind: 0,
-                changed_files: Vec::new(),
-                has_conflicts: false,
-                has_token,
-                message: Some(format!(
-                    "存储桶 {} 尚未创建，点击“连接 / 初始化存储桶”将自动创建",
-                    resolved.bucket
-                )),
-            };
+        let message = match self.head_bucket(&resolved).await {
+            Ok(true) => None,
+            Ok(false) => Some(format!(
+                "存储桶 {} 尚未创建，点击“连接 / 初始化存储桶”将自动创建",
+                resolved.bucket
+            )),
+            Err(err) => Some(err.to_string()),
+        };
+        if message.is_some() {
+            return SyncStatus { message, ..status };
         }
 
         let local_files =
@@ -360,16 +339,11 @@ impl S3SyncEngine {
         }
 
         SyncStatus {
-            git_available: true,
             initialized: true,
-            remote_url: Some(resolved.display_remote()),
-            branch: Some(resolved.display_branch()),
             ahead,
             behind,
             changed_files: changed_set.into_iter().collect(),
-            has_conflicts: false,
-            has_token,
-            message: None,
+            ..status
         }
     }
 

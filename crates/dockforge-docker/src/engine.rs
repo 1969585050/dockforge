@@ -72,16 +72,7 @@ impl DockerEngine {
                     networks: networks.unwrap_or_default(),
                 }
             }
-            Err(err) => DockerOverview {
-                connected: false,
-                server_version: None,
-                api_version: None,
-                error: Some(err.to_string()),
-                containers: Vec::new(),
-                images: Vec::new(),
-                volumes: Vec::new(),
-                networks: Vec::new(),
-            },
+            Err(err) => DockerOverview::disconnected(err),
         }
     }
 

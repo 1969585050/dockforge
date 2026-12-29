@@ -12,12 +12,12 @@ export function nextSidebar(current: Sidebar | null, clicked: Sidebar) {
 
 export const DEFAULT_SIDEBAR_WIDTH = 280;
 export const MIN_SIDEBAR_WIDTH = 180;
-export const MAX_SIDEBAR_WIDTH = 560;
+const MAX_SIDEBAR_WIDTH = 560;
 export const DEFAULT_AI_WIDTH = 370;
 
 export const DEFAULT_CONSOLE_HEIGHT = 170;
 export const MIN_CONSOLE_HEIGHT = 90;
-export const MAX_CONSOLE_HEIGHT = 480;
+const MAX_CONSOLE_HEIGHT = 480;
 
 const MIN_MAIN_WIDTH = 380;
 const MIN_MAIN_HEIGHT = 220;

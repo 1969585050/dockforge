@@ -256,7 +256,7 @@ pub struct ComposeNetworkEdit {
     pub content: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DockerOverview {
     pub connected: bool,
@@ -267,6 +267,15 @@ pub struct DockerOverview {
     pub images: Vec<ImageInfo>,
     pub volumes: Vec<VolumeInfo>,
     pub networks: Vec<NetworkInfo>,
+}
+
+impl DockerOverview {
+    pub fn disconnected(error: impl std::fmt::Display) -> Self {
+        Self {
+            error: Some(error.to_string()),
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -368,7 +377,7 @@ pub struct SyncConfigView {
     pub has_token: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncStatus {
     pub git_available: bool,

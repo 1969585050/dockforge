@@ -2,7 +2,7 @@
 import { computed, ref, watch } from "vue";
 import { Copy, Download, ExternalLink, Trash2 } from "lucide-vue-next";
 import ContainerResources from "./ContainerResources.vue";
-import type { ContainerInfo, DockerOverview, SelectedItem } from "../types/dockforge";
+import type { ContainerInfo, DockerOverview, DockerResource } from "../types/dockforge";
 import {
   extractContainerEndpoints,
   formatBytes,
@@ -12,7 +12,7 @@ import {
 import { api } from "../api/tauri";
 
 const props = defineProps<{
-  selected: Exclude<SelectedItem, { kind: "stack" } | null>;
+  selected: DockerResource;
   overview: DockerOverview;
   container?: ContainerInfo;
   inspect: boolean;

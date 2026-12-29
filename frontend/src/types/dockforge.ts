@@ -372,13 +372,11 @@ export interface ProjectLogLine {
   line: string;
 }
 
-export type SelectedItem =
-  | { kind: "stack"; name: string }
+export type DockerResource =
   | { kind: "container"; id: string }
   | { kind: "image"; id: string }
   | { kind: "volume"; name: string }
-  | { kind: "network"; id: string }
-  | null;
+  | { kind: "network"; id: string };
 
 export const dockerViews = { networks: "网络拓扑", images: "全部镜像" } as const;
 export type DockerView = keyof typeof dockerViews;
@@ -387,8 +385,5 @@ export type ServiceTab = "logs" | "dashboard" | "inspect" | "console";
 
 export type ServiceSelection =
   | { kind: "compose"; project: string; service?: string }
-  | { kind: "container"; id: string }
-  | { kind: "image"; id: string }
-  | { kind: "volume"; name: string }
-  | { kind: "network"; id: string }
+  | DockerResource
   | null;

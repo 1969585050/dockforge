@@ -2,6 +2,14 @@ import { describe, expect, it } from "vitest";
 import { prepareDiff } from "../utils/gitDiff";
 
 describe("Git 差异视图", () => {
+  it("差异视图使用的深色主题可由两种高亮引擎加载", async () => {
+    const { themes } = await import("../utils/diffThemes");
+    const name = "github-dark-dimmed";
+    expect((await themes.getTheme(name)?.load())?.default).toMatchObject({ name, type: "dark" });
+    expect((await themes[name]()).default).toHaveProperty("style");
+    expect(themes.getTheme("unused")).toBeUndefined();
+  });
+
   it("跨区块跳转时保留文件实际行号，替换算一处，纯删除定位到左栏", () => {
     const patch = [
       "diff --git a/compose.yml b/compose.yml",
