@@ -1,9 +1,10 @@
 # PowerShell 7. Run after building the compact Windows x64 binary.
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'Signed')]
 param(
-    [Parameter(Mandatory)][string]$Notes,
-    [string]$SigningKey = "$HOME\.tauri\dockforge.key",
-    [string]$SevenZip = "$env:ProgramFiles\7-Zip\7z.exe"
+    [Parameter(Mandatory, ParameterSetName = 'Installer')][switch]$InstallerOnly,
+    [Parameter(Mandatory, ParameterSetName = 'Signed')][string]$Notes,
+    [Parameter(ParameterSetName = 'Signed')][string]$SigningKey = "$HOME\.tauri\dockforge.key",
+    [Parameter(ParameterSetName = 'Signed')][string]$SevenZip = "$env:ProgramFiles\7-Zip\7z.exe"
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -14,14 +15,42 @@ $exe = Get-Item -LiteralPath "$target\compact\dockforge-app.exe"
 if ($version -notmatch '^\d+\.\d+\.\d+$' -or $exe.VersionInfo.ProductVersion -ne $version) {
     throw "Version mismatch between tauri.conf.json and the Windows binary ($($exe.VersionInfo.ProductVersion))"
 }
-if ((Get-Content -LiteralPath "$SigningKey.pub" -Raw).Trim() -cne $config.plugins.updater.pubkey) {
+if (!$InstallerOnly -and (Get-Content -LiteralPath "$SigningKey.pub" -Raw).Trim() -cne $config.plugins.updater.pubkey) {
     throw 'Signing public key does not match the updater public key'
 }
 $out = "$root\target\distribution\$version"
 $name = "DockForge-v$version-windows-x64.zip"
 $zip = Join-Path $out $name
+$installer = "$out\DockForge-v$version-windows-x64-setup.exe"
+foreach ($file in @($zip, $installer, "$out\SHA256SUMS.txt")) {
+    if (Test-Path -LiteralPath $file) { throw "Package already exists: $file" }
+}
+
+# Tauri bundle reads the release profile. Stage the compact build separately from local builds.
+$previousTarget = $env:CARGO_TARGET_DIR
+Push-Location -LiteralPath $root
+try {
+    $env:CARGO_TARGET_DIR = "$root\target\nsis\$version"
+    $stage = "$env:CARGO_TARGET_DIR\release"
+    $null = New-Item -ItemType Directory -Path $stage -Force
+    Copy-Item -LiteralPath $exe.FullName -Destination "$stage\$($config.mainBinaryName).exe"
+    & "$root\frontend\node_modules\.bin\tauri.cmd" bundle --ci --bundles nsis --features custom-protocol --no-binary-patching
+    if ($LASTEXITCODE) { throw 'Failed to create NSIS installer' }
+    $setup = Get-Item -LiteralPath "$stage\bundle\nsis\$($config.productName)_${version}_x64-setup.exe"
+    $null = New-Item -ItemType Directory -Path $out -Force
+    Copy-Item -LiteralPath $setup.FullName -Destination $installer
+} finally {
+    $env:CARGO_TARGET_DIR = $previousTarget
+    Pop-Location
+}
+$installerHash = (Get-FileHash -LiteralPath $installer).Hash.ToLowerInvariant() + '  ' + (Split-Path -Leaf $installer)
+if ($InstallerOnly) {
+    [IO.File]::WriteAllLines("$out\SHA256SUMS.txt", [string[]]@($installerHash))
+    Write-Output "Created $installer"
+    return
+}
+
 $null = New-Item -ItemType Directory -Path "$out\DockForge" -Force
-if (Test-Path -LiteralPath $zip) { throw "Package already exists: $zip" }
 Copy-Item -LiteralPath $exe.FullName -Destination "$out\DockForge\DockForge.exe"
 $readme = [IO.File]::ReadAllText("$root\docs\windows.txt").Replace('{version}', $version)
 [IO.File]::WriteAllText("$out\DockForge\使用说明.txt", $readme, [Text.Encoding]::UTF8)
@@ -63,7 +92,7 @@ $manifest = [ordered]@{
 $checksums = foreach ($file in @($zip, "$zip.sig", "$out\latest.json")) {
     (Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant() + '  ' + (Split-Path -Leaf $file)
 }
-[IO.File]::WriteAllLines("$out\SHA256SUMS.txt", [string[]]$checksums)
+[IO.File]::WriteAllLines("$out\SHA256SUMS.txt", [string[]](@($installerHash) + $checksums))
 $env:DOCKFORGE_TEST_RELEASE = $out
 try {
     # Keep test binaries separate from the small distribution build.

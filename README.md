@@ -2,7 +2,9 @@
 
 轻量级桌面工具，用于集中管理 `docker-compose` 与 `Dockerfile`，提供类似 IntelliJ IDEA Docker 插件的树形资源视图、直接执行、实时日志和清理卸载能力。所有 Docker 应用共用项目根目录下的 Git 仓库，可关联多个远程仓库。
 
-**[下载 Windows x64 版](https://github.com/1969585050/dockforge/releases/latest)**　选择发行附件中的 `DockForge-*-windows-x64.zip`，解压后双击 `DockForge.exe`。启动 Docker Desktop，点击顶栏 **+** 导入项目。按 `Ctrl+P` 可按名称、路径或端口查找配置。
+**[下载 Windows x64 安装版](https://github.com/1969585050/dockforge/releases/latest)**　选择附件中的 `DockForge-*-windows-x64-setup.exe`，按提示安装到当前用户目录。使用便携版的用户请先保存编辑内容并退出旧程序，安装后从开始菜单打开 DockForge。
+
+启动 Docker Desktop，点击顶栏 **+** 导入项目。按 `Ctrl+P` 可按名称、路径或端口查找配置。
 
 从桌面版顶栏的 **MCP** 按钮启动[内置服务](docs/mcp.md)，内置 AI、Codex 和 WorkBuddy 即可使用同一套工具。默认只读，可分别授权项目、容器和 Compose、镜像与卷及网络、Git、工作区和高级操作。
 
@@ -10,7 +12,7 @@
 
 - 点击项目栏标题，可在「项目」「项目文件」「Compose 文件」间切换。后两种视图平铺文件，右侧显示来源，支持按项目名或相对路径筛选。切回树形视图时会定位到当前文件。
 - 点击左侧项目、提交、服务或 Git 按钮打开对应面板，再次点击收起。底部路径中的每一段都能点击，目录可继续展开或返回上级，点击文件名可选择同一目录中的文件。
-- 从 v1.0.0 开始，Windows x64 便携版启动时会检查 [GitHub 最新发布](https://github.com/1969585050/dockforge/releases/latest)，也可以打开「更多 → 检查更新」。保存编辑内容后确认下载，应用验证 ZIP 签名和签名中的版本号，再原地替换主程序并重启。请解压到有写权限的目录。更早的版本需要先手动下载一次。
+- Windows x64 版启动时会检查签名更新，也可以打开「更多 → 检查更新」。确认下载后，应用验证 ZIP 签名和签名中的版本号，再原地替换主程序并重启。仅发布安装包的版本请从 [GitHub 发布页](https://github.com/1969585050/dockforge/releases/latest) 手动下载安装。
 
 ## AI 助手
 
@@ -135,15 +137,23 @@ cargo build --release -p dockforge-app --features custom-protocol
 cargo build --locked --profile compact -p dockforge-app --features custom-protocol
 ```
 
-### 签名 Windows 便携版
+### 打包 Windows 版本
 
-打包使用 PowerShell 7、7-Zip 和前端依赖中的 [Tauri 签名工具](https://v2.tauri.app/plugin/updater/)。发布前对齐工作区、前端和 Tauri 的版本号并完成上述 compact 构建。发布者将签名私钥及对应的 `.pub` 文件放在仓库外，公钥必须与 `src-tauri/tauri.conf.json` 一致。
+对齐工作区、前端和 Tauri 的版本号并完成上述 compact 构建后，用 PowerShell 7 选择一种打包方式。产物位于 `target/distribution/<版本号>`。
+
+只生成当前用户安装的 NSIS 安装包及 `SHA256SUMS.txt`，使用以下命令。
+
+```powershell
+pwsh -File scripts/package-windows.ps1 -InstallerOnly
+```
+
+同时生成安装版和签名便携版时，还需 7-Zip 和前端依赖中的 [Tauri 签名工具](https://v2.tauri.app/plugin/updater/)。将签名私钥及对应的 `.pub` 文件放在仓库外，公钥必须与 `src-tauri/tauri.conf.json` 一致。
 
 ```powershell
 pwsh -File scripts/package-windows.ps1 -Notes "本次更新说明"
 ```
 
-脚本在 `target/distribution/<版本号>` 中生成并校验 ZIP、同名 `.sig`、`latest.json` 和 `SHA256SUMS.txt`。只将这四个文件上传到对应版本的 GitHub Release，然后设为最新正式版。更新签名用于校验应用内下载的包，与 Windows 可执行文件的 Authenticode 签名分开。
+完整发布需上传安装包、便携 ZIP、同名 `.sig`、`latest.json` 和 `SHA256SUMS.txt`。应用内更新只使用签名 ZIP。仅发布安装版时，应保留上一份有效的签名更新清单并在发布说明里注明手动升级方式。更新签名与 Windows 可执行文件的 Authenticode 签名分开。
 
 ## 安全说明
 

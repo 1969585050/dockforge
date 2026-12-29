@@ -157,7 +157,7 @@ pub(super) async fn write_archive<B: AsRef<[u8]>, E: std::fmt::Display>(
         }
     }
     // Docker 输出为 tar。缺少结尾的两个空块时保留原文件。
-    if bytes < 1536 || bytes % 512 != 0 || padding < 1024 {
+    if bytes < 1536 || !bytes.is_multiple_of(512) || padding < 1024 {
         return Err(DockForgeError::Docker("镜像归档不完整，请重新下载".into()));
     }
     writer.flush().await?;
